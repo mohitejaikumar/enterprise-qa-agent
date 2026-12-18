@@ -74,6 +74,7 @@ class Answer(BaseModel):
     output_tokens: int
     usd: float
     latency_ms: float
+    raw: str = ""  # the reply before parsing
 
     @property
     def text(self) -> str:

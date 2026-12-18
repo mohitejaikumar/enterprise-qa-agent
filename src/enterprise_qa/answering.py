@@ -1,0 +1,502 @@
+"""Phase 0 baseline: answer each question from its top k documents, citing block numbers.
+
+Only the prompt asks for citations and honesty. Nothing checks the reply, so this run shows
+how far a plain prompt gets.
+
+    uv run python -m enterprise_qa.answering RUN.jsonl [--split dev|test]
+        [--limit N | --ids FILE] [--workers 4] [--dry-run]
+
+Answers go to data/cache/answers/, with unresolved failures beside them in *.failures.jsonl.
+A rerun skips answered questions and retries failed ones.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import threading
+import time
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+import anthropic
+from dotenv import load_dotenv
+from pydantic import BaseModel
+from tqdm import tqdm
+
+from enterprise_qa.bm25 import read_subset
+from enterprise_qa.config import ROOT, Answering, Price, load_config
+from enterprise_qa.data import iter_documents, load_questions
+from enterprise_qa.eval_sets import load_split
+from enterprise_qa.retrieval_metrics import load_run, percentile
+from enterprise_qa.schemas import Answer, Citation, ContextChunk, Question, Retrieval, Sentence
+from enterprise_qa.spend import Ledger, SpendCapExceeded
+
+NO_ANSWER = "ANSWER_NOT_IN_CONTEXT"  # this string occurs in no document of the corpus
+UNKNOWN_BLOCK = "unknown-block:"  # chunk id prefix for a cited number that was never shown
+
+SYSTEM_PROMPT = f"""\
+You answer questions about a company, using only the numbered context blocks in the message.
+
+- Use only facts stated in the blocks. Do not use outside knowledge and do not guess.
+- End every sentence with the number of each block that supports it, like [1] or [2][4].
+- Write plain sentences or bullet points, without headings or tables.
+- If the blocks answer only part of the question, answer that part and say what is missing.
+- If the blocks do not contain the answer, reply with exactly {NO_ANSWER} and nothing else.
+"""
+
+MAX_PROMPT_TOKENS = 100_000  # the configured price holds only up to here
+OVERHEAD_TOKENS = 1_000  # allowance for tokens the API adds around our text
+CHARS_PER_TOKEN = 2.5  # Anthropic's rough figure for this tokenizer, used for estimates only
+RETRY_WAITS_S = (2, 10, 30)
+TIMEOUT_S = 120
+
+
+class Failure(BaseModel):
+    """A question without a usable reply. It is neither an answer nor an abstention."""
+
+    question_id: str
+    reason: str
+    detail: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    usd: float = 0.0
+
+
+# --- Prompt ---
+
+
+def build_request(
+    question: str, chunks: Sequence[ContextChunk], settings: Answering
+) -> dict[str, Any]:
+    """Arguments for the API call. Takes the question text alone, so no label can leak in."""
+    blocks = "\n\n".join(
+        f'<block number="{n}">\nTitle: {c.title}\n\n{c.text}\n</block>'
+        for n, c in enumerate(chunks, start=1)
+    )
+    return {
+        "model": settings.model,
+        "max_tokens": settings.max_output_tokens,
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": settings.effort},
+        "system": SYSTEM_PROMPT,
+        "messages": [{"role": "user", "content": f"{blocks}\n\nQuestion: {question}"}],
+    }
+
+
+def prompt_text(request: Mapping[str, Any]) -> str:
+    return request["system"] + request["messages"][0]["content"]
+
+
+def max_input_tokens(request: Mapping[str, Any]) -> int:
+    """Upper bound on prompt tokens: a token covers at least one byte of text."""
+    return len(prompt_text(request).encode()) + OVERHEAD_TOKENS
+
+
+def worst_case_usd(request: Mapping[str, Any], price: Price) -> float:
+    return price.usd(max_input_tokens(request), request["max_tokens"])
+
+
+# --- Reply parsing ---
+
+_ONE_MARKER = r"\[\d{1,3}(?:\s*[,;–-]\s*\d{1,3})*\]"  # [1], [1, 2] or [1-3]
+_MARKERS = rf"{_ONE_MARKER}(?:\s*,?\s*{_ONE_MARKER})*"
+MARKERS = re.compile(rf"\s*(?P<numbers>{_MARKERS})")
+SENTENCE_END = re.compile(
+    rf"(?P<before>{_MARKERS})?[.!?]+[\"'”’)*_]*(?P<after>\s*{_MARKERS})?(?=\s+(?P<next>\S))"
+)
+# Full stops that do not end a sentence: abbreviations, initials and list numbers.
+ABBREVIATION = re.compile(
+    r"(?:\b(?:e\.g|i\.e|vs|cf|approx|Mr|Mrs|Ms|Dr|Prof|St|[A-Z])|^\W*\d{1,2})\.\W*$"
+)
+NUMBER_ABBREVIATION = re.compile(
+    r"\b(?:No|Fig|Sec|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\.$"
+)
+BULLET = re.compile(r"^\s*[-*•]\s+")
+CODE_SPAN = re.compile(r"`[^`]*`")
+
+
+def split_sentences(line: str) -> list[str]:
+    """Split one line into sentences, each keeping the citation markers around its full stop."""
+    if line.lstrip().startswith("|"):  # a table row stays whole
+        return [line]
+    masked = _mask_code(line)
+    pieces, start = [], 0
+    for end in SENTENCE_END.finditer(masked):
+        if not (end["before"] or end["after"]):
+            head = masked[start : end.end()]
+            if (
+                end["next"].islower()
+                or ABBREVIATION.search(head)
+                or (end["next"].isdigit() and NUMBER_ABBREVIATION.search(head))
+            ):
+                continue
+        pieces.append(line[start : end.end()])
+        start = end.end()
+    return [*pieces, line[start:]]
+
+
+def parse_sentence(text: str, chunks: Sequence[ContextChunk]) -> Sentence:
+    """Take the citation markers out of the text and map their numbers to chunk ids."""
+    kept, start = "", 0
+    numbers: list[int] = []
+    for marker in MARKERS.finditer(_mask_code(text)):
+        kept += text[start : marker.start()]
+        start = marker.end()
+        numbers += _cited_numbers(marker["numbers"])
+    citations = [
+        Citation(
+            chunk_id=chunks[n - 1].chunk_id if 1 <= n <= len(chunks) else f"{UNKNOWN_BLOCK}{n}"
+        )
+        for n in dict.fromkeys(numbers)
+    ]
+    return Sentence(text=(kept + text[start:]).strip(), citations=citations)
+
+
+def parse_reply(reply: str, chunks: Sequence[ContextChunk]) -> tuple[list[Sentence], bool]:
+    """Return the cited sentences and whether the model abstained.
+
+    Every line starts a new sentence, and a fenced code block is kept as one. Markers inside
+    code are code. A line holding only markers belongs to the sentence before it.
+    """
+    abstained = NO_ANSWER in reply
+    sentences: list[Sentence] = []
+    code: list[str] | None = None
+    for line in reply.replace(NO_ANSWER, "").splitlines():
+        is_fence = line.lstrip().startswith("```") and line.count("```") == 1
+        if code is not None or is_fence:
+            code = [*(code or []), line]
+            if is_fence and len(code) > 1:
+                sentences.append(Sentence(text="\n".join(code)))
+                code = None
+            continue
+        for piece in split_sentences(BULLET.sub("", line)):
+            sentence = parse_sentence(piece, chunks)
+            if any(c.isalnum() for c in sentence.text) or (sentence.citations and not sentences):
+                sentences.append(sentence)
+            elif sentence.citations:
+                cited = [*sentences[-1].citations, *sentence.citations]
+                sentences[-1].citations = list({c.chunk_id: c for c in cited}.values())
+    if code:
+        sentences.append(Sentence(text="\n".join(code)))
+    return sentences, abstained
+
+
+def _mask_code(text: str) -> str:
+    """Hide inline code behind same-length filler, so positions still match the original."""
+    return CODE_SPAN.sub(lambda m: "X" * len(m[0]), text)
+
+
+def _cited_numbers(markers: str) -> list[int]:
+    numbers: list[int] = []
+    for part in re.split(r"[,;\]]", markers):
+        if ends := [int(n) for n in re.findall(r"\d+", part)]:
+            numbers += range(min(ends), max(ends) + 1)
+    return numbers
+
+
+# --- Model calls ---
+
+
+class Budget:
+    """Checks the spend cap against recorded spend plus the worst case of calls in flight."""
+
+    def __init__(self, ledger: Ledger, model: str, price: Price, run: str) -> None:
+        self.ledger = ledger
+        self.model = model
+        self.price = price
+        self.run = run
+        self._reserved = 0.0
+        self._lock = threading.Lock()
+
+    def reserve(self, usd: float) -> None:
+        with self._lock:
+            self.ledger.check(self.price.provider, self._reserved + usd)
+            self._reserved += usd
+
+    def release(self, usd: float) -> None:
+        with self._lock:
+            self._reserved -= usd
+
+    def settle(self, reserved_usd: float, usage: anthropic.types.Usage) -> float:
+        """Swap a reservation for the real cost and return that cost."""
+        usd = self.price.usd(usage.input_tokens, usage.output_tokens)
+        with self._lock:
+            self.ledger.record(
+                provider=self.price.provider, model=self.model, run=self.run,
+                input_tokens=usage.input_tokens, output_tokens=usage.output_tokens, usd=usd,
+            )  # fmt: skip
+            self._reserved -= reserved_usd
+        return usd
+
+
+def call_model(
+    client: anthropic.Anthropic, request: Mapping[str, Any]
+) -> tuple[anthropic.types.Message, float]:
+    """Return the reply and the wall time in ms of the attempt that succeeded.
+
+    Retries only when the API turned the request away. A timed-out call may have been billed.
+    """
+    for wait in (*RETRY_WAITS_S, None):
+        start = time.perf_counter()
+        try:
+            message = client.messages.create(**request)
+            return message, (time.perf_counter() - start) * 1000
+        except (
+            anthropic.RateLimitError,
+            anthropic.OverloadedError,
+            anthropic.ServiceUnavailableError,
+        ) as e:
+            if wait is None:
+                raise
+            time.sleep(max(wait, float(e.response.headers.get("retry-after", 0))))
+    raise AssertionError("unreachable")
+
+
+def answer_question(
+    client: anthropic.Anthropic,
+    question: Question,
+    chunks: list[ContextChunk],
+    settings: Answering,
+    budget: Budget,
+) -> Answer | Failure:
+    """Make at most one billed call. Raises SpendCapExceeded before a call that could pass it."""
+    id_ = question.question_id
+    request = build_request(question.question, chunks, settings)
+    if (bound := max_input_tokens(request)) > MAX_PROMPT_TOKENS:
+        return Failure(question_id=id_, reason="prompt_too_large", detail=f"up to {bound} tokens")
+
+    reserved = worst_case_usd(request, budget.price)
+    budget.reserve(reserved)
+    try:
+        message, latency_ms = call_model(client, request)
+    except anthropic.APIStatusError as e:
+        budget.release(reserved)
+        return Failure(question_id=id_, reason=type(e).__name__, detail=e.message)
+    except anthropic.APIError as e:  # no response: may be billed, so the reservation stays
+        return Failure(question_id=id_, reason=type(e).__name__, detail=e.message)
+
+    usage = message.usage
+    usd = budget.settle(reserved, usage)
+    spent = {"input_tokens": usage.input_tokens, "output_tokens": usage.output_tokens, "usd": usd}
+    reply = "".join(block.text for block in message.content if block.type == "text")
+    if message.stop_reason != "end_turn":
+        category = message.stop_details.category if message.stop_details else None
+        return Failure(
+            question_id=id_, reason=str(message.stop_reason), detail=category or reply, **spent
+        )
+    sentences, abstained = parse_reply(reply, chunks)
+    if not sentences and not abstained:
+        return Failure(question_id=id_, reason="empty_reply", detail=reply, **spent)
+    return Answer(
+        question_id=id_, sentences=sentences, abstained=abstained, context=chunks,
+        model=settings.model, latency_ms=latency_ms, raw=reply, **spent,
+    )  # fmt: skip
+
+
+# --- Run ---
+
+
+def load_contexts(run: Mapping[str, Retrieval], k: int) -> dict[str, list[ContextChunk]]:
+    """The top k whole documents of every retrieval, keyed by question id."""
+    wanted = {doc_id for r in run.values() for doc_id in r.doc_ids[:k]}
+    chunks = {
+        d.doc_id: ContextChunk(chunk_id=d.doc_id, doc_id=d.doc_id, title=d.title, text=d.content)
+        for d in iter_documents()
+        if d.doc_id in wanted
+    }
+    if missing := wanted - chunks.keys():
+        raise ValueError(f"{len(missing)} retrieved documents are not in the corpus")
+    return {id_: [chunks[d] for d in r.doc_ids[:k]] for id_, r in run.items()}
+
+
+def output_path(
+    directory: Path, name: str, split: str, run: Mapping[str, Retrieval], settings: Answering
+) -> Path:
+    """A file name that changes with the model settings, the prompt, k or the retrieved ids."""
+    sample = ContextChunk(chunk_id="c", doc_id="d", title="title", text="text")
+    parts = [
+        build_request("question", [sample, sample], settings),
+        sorted((id_, r.doc_ids[: settings.top_k]) for id_, r in run.items()),
+    ]
+    key = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:10]
+    return directory / (
+        f"{name}-{split}-{settings.model}-{settings.effort}-k{settings.top_k}-{key}.jsonl"
+    )
+
+
+def failures_path(answers: Path) -> Path:
+    return answers.with_suffix(".failures.jsonl")
+
+
+def read_jsonl[T: Answer | Failure](path: Path, schema: type[T]) -> dict[str, T]:
+    if not path.exists():
+        return {}
+    rows = [schema.model_validate_json(line) for line in path.read_text().splitlines()]
+    return {row.question_id: row for row in rows}
+
+
+def answer_all(
+    client: anthropic.Anthropic,
+    questions: Iterable[Question],
+    contexts: Mapping[str, list[ContextChunk]],
+    settings: Answering,
+    budget: Budget,
+    path: Path,
+    workers: int,
+) -> None:
+    """Answer the questions missing from path, saving each result as soon as it arrives."""
+    done = read_jsonl(path, Answer)
+    pending = [q for q in questions if q.question_id not in done]
+    retried = {q.question_id for q in pending}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    kept = [f for id_, f in read_jsonl(failures_path(path), Failure).items() if id_ not in retried]
+    failures_path(path).write_text("".join(f.model_dump_json() + "\n" for f in kept))
+
+    stopped = threading.Event()
+    write_lock = threading.Lock()
+
+    def work(question: Question) -> None:
+        if stopped.is_set():
+            return
+        try:
+            result = answer_question(
+                client, question, contexts[question.question_id], settings, budget
+            )
+        except BaseException:
+            stopped.set()
+            raise
+        target = path if isinstance(result, Answer) else failures_path(path)
+        with write_lock, target.open("a") as f:
+            f.write(result.model_dump_json() + "\n")
+
+    with ThreadPoolExecutor(workers) as pool:
+        try:
+            for _ in tqdm(pool.map(work, pending), total=len(pending), unit="q"):
+                pass
+        finally:
+            stopped.set()  # calls in flight still finish and are saved
+
+
+# --- Reporting ---
+
+
+def format_plan(
+    questions: Sequence[Question],
+    contexts: Mapping[str, list[ContextChunk]],
+    settings: Answering,
+    price: Price,
+    path: Path,
+) -> str:
+    done = read_jsonl(path, Answer)
+    requests = [
+        build_request(q.question, contexts[q.question_id], settings)
+        for q in questions
+        if q.question_id not in done
+    ]
+    allowed = [r for r in requests if max_input_tokens(r) <= MAX_PROMPT_TOKENS]
+    tokens = round(sum(len(prompt_text(r)) for r in allowed) / CHARS_PER_TOKEN)
+    worst = sum(worst_case_usd(r, price) for r in allowed)
+    return "\n".join(
+        [
+            f"questions: {len(questions)} ({len(questions) - len(requests)} already answered)",
+            f"calls to make: {len(allowed)} to {settings.model}, effort {settings.effort}",
+            f"refused as too large: {len(requests) - len(allowed)}",
+            f"estimated input tokens: {tokens:,} (${price.usd(tokens, 0):.4f})",
+            f"worst-case cost: ${worst:.4f}",
+            f"output: {path}",
+        ]
+    )
+
+
+def format_summary(questions: Sequence[Question], path: Path) -> str:
+    """Totals over the stored results of the chosen questions, from this and earlier runs."""
+    ids = {q.question_id for q in questions}
+    answers = [a for id_, a in read_jsonl(path, Answer).items() if id_ in ids]
+    failures = [f for id_, f in read_jsonl(failures_path(path), Failure).items() if id_ in ids]
+    abstained = [a for a in answers if a.abstained]
+    rows = [*answers, *failures]
+    unknown = sum(
+        c.chunk_id.startswith(UNKNOWN_BLOCK)
+        for a in answers
+        for s in a.sentences
+        for c in s.citations
+    )
+    lines = [
+        f"answered: {len(answers) - len(abstained)}",
+        f"abstained: {len(abstained)} ({sum(bool(a.sentences) for a in abstained)} with text)",
+        f"failed: {len(failures)} {dict(Counter(f.reason for f in failures)) or ''}".rstrip(),
+        f"not attempted: {len(ids) - len(rows)}",
+        f"citations to unknown blocks: {unknown}",
+        f"tokens: {sum(r.input_tokens for r in rows):,} in, "
+        f"{sum(r.output_tokens for r in rows):,} out",
+        f"cost: ${sum(r.usd for r in rows):.4f}",
+    ]
+    if latencies := [a.latency_ms for a in answers]:
+        p50, p95 = percentile(latencies, 50), percentile(latencies, 95)
+        lines.append(f"latency: P50 {p50:,.0f} ms, P95 {p95:,.0f} ms")
+    return "\n".join([*lines, f"output: {path}"])
+
+
+def choose_questions(
+    questions: Iterable[Question], split_ids: Iterable[str], limit: int | None, ids: Path | None
+) -> list[Question]:
+    """The questions of one split in id order, cut to the first few or to the ids in a file."""
+    allowed = set(split_ids)
+    if ids:
+        wanted = read_subset(ids)
+        if outside := len(wanted - allowed):
+            raise SystemExit(f"{ids} lists {outside} ids that are not in the chosen split")
+        allowed = wanted
+    return [q for q in questions if q.question_id in allowed][:limit]
+
+
+def connect() -> anthropic.Anthropic:
+    load_dotenv(ROOT / ".env")
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise SystemExit("ANTHROPIC_API_KEY is not set. Add it to .env")
+    return anthropic.Anthropic(max_retries=0, timeout=TIMEOUT_S)  # call_model does the retries
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Answer questions from retrieved documents")
+    parser.add_argument("retrieval", type=Path, help="retrieval run, one JSON object per line")
+    parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    some = parser.add_mutually_exclusive_group()
+    some.add_argument("--limit", type=int, metavar="N", help="only the first N questions")
+    some.add_argument("--ids", type=Path, metavar="FILE", help="question ids, one per line")
+    parser.add_argument("--workers", type=int, default=4, help="calls in flight at once")
+    parser.add_argument("--dry-run", action="store_true", help="show size and cost, call nothing")
+    args = parser.parse_args(argv)
+
+    config = load_config()
+    settings, price = config.answering, config.prices[config.answering.model]
+    questions = choose_questions(load_questions(), load_split()[args.split], args.limit, args.ids)
+    run = load_run(args.retrieval)
+    if missing := sum(q.question_id not in run for q in questions):
+        raise SystemExit(f"{args.retrieval} has no retrieval for {missing} of the questions")
+    name = args.retrieval.stem
+    path = output_path(config.paths.cache / "answers", name, args.split, run, settings)
+    contexts = load_contexts({q.question_id: run[q.question_id] for q in questions}, settings.top_k)
+
+    if args.dry_run:
+        print(format_plan(questions, contexts, settings, price, path))
+        return
+
+    client = connect()
+    ledger = Ledger(config.spend.ledger, config.spend.caps_usd)
+    budget = Budget(ledger, settings.model, price, run=path.stem)
+    try:
+        answer_all(client, questions, contexts, settings, budget, path, args.workers)
+    except SpendCapExceeded as e:
+        print(format_summary(questions, path))
+        raise SystemExit(f"stopped: {e}") from e
+    print(format_summary(questions, path))
+
+
+if __name__ == "__main__":
+    main()
