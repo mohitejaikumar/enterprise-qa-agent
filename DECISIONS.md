@@ -67,3 +67,5 @@ Gates A-G are open until eval numbers exist.
 
 ## Minor
 - `data/` is gitignored; profiling scripts live in `scripts/`.
+- Four raw document ids are each shared by two different documents. We merge each pair, because `qst_0413` needs both tickets behind one id.
+- The Phase 0 BM25 baseline uses OpenSearch with its standard analyzer, only because the paper did. This does not decide Gate D.

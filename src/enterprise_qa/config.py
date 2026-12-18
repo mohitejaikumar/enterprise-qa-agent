@@ -1,0 +1,61 @@
+"""Typed view of config.toml. Relative paths resolve against the repository root."""
+
+import tomllib
+from functools import cache
+from pathlib import Path
+
+from pydantic import BaseModel
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Paths(BaseModel):
+    raw: Path
+    cache: Path
+    eval_sets: Path
+
+    def model_post_init(self, _context: object) -> None:
+        self.raw = ROOT / self.raw
+        self.cache = ROOT / self.cache
+        self.eval_sets = ROOT / self.eval_sets
+
+    @property
+    def documents(self) -> Path:
+        return self.raw / "documents.parquet"
+
+    @property
+    def questions(self) -> Path:
+        return self.raw / "questions.parquet"
+
+
+class Spend(BaseModel):
+    ledger: Path
+    caps_usd: dict[str, float]
+
+    def model_post_init(self, _context: object) -> None:
+        self.ledger = ROOT / self.ledger
+
+
+class Split(BaseModel):
+    seed: int
+    dev: int
+    test: int
+    subset_docs: int
+    hidden_evidence: int
+
+
+class Bm25(BaseModel):
+    url: str
+    index: str
+
+
+class Config(BaseModel):
+    paths: Paths
+    spend: Spend
+    split: Split
+    bm25: Bm25
+
+
+@cache
+def load_config() -> Config:
+    return Config.model_validate(tomllib.loads((ROOT / "config.toml").read_text()))

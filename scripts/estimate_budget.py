@@ -16,7 +16,7 @@ BATCH = {
 ANSWER = (9_000, 1_000)  # ~7K tokens of retrieved text, +30% for Claude's tokenizer
 OFFICIAL_JUDGE = (5_600, 1_050)  # correctness + one call per answer fact (4.9 on average)
 CITATION_JUDGE = (7_900, 850)  # faithfulness + citation support, re-reads the context
-FULL_JUDGE = tuple(a + b for a, b in zip(OFFICIAL_JUDGE, CITATION_JUDGE))
+FULL_JUDGE = tuple(a + b for a, b in zip(OFFICIAL_JUDGE, CITATION_JUDGE, strict=True))
 
 
 def cost(model: str, tokens: tuple[int, int], questions: int) -> float:
@@ -33,7 +33,10 @@ def official_run(questions: int) -> float:
 
 
 embed = 60 * 0.02  # 50K-document subset, text-embedding-3-small, standard price
-gate_a = {n: sum(cost(m, FULL_JUDGE, n) for m in ("gpt-5.4", "gpt-6.1-terra", "gpt-6-luna")) for n in (30, 60)}
+gate_a = {
+    n: sum(cost(m, FULL_JUDGE, n) for m in ("gpt-5.4", "gpt-6.1-terra", "gpt-6-luna"))
+    for n in (30, 60)
+}
 load_test = 300 * (9_000 * 0.10 + 1_000 * 0.50) / 1e6  # live (non-batch) Haiku prices
 
 plans = {
@@ -66,7 +69,9 @@ print("\nif the cheap judge fails Gate A, each 300 q dev run costs:")
 for judge in ("gpt-6-luna", "gpt-6.1-terra", "gpt-5.4"):
     print(f"  {dev_run(judge):6.2f}  {judge}")
 print(f"full-corpus embedding, 616M tokens: small {616 * 0.02:.2f}, large {616 * 0.13:.2f}")
-print(f"GPT-5.4 as answer model (as in the paper), 500 q: {cost('gpt-5.4', (7_000, 1_000), 500):.2f}")
+print(
+    f"GPT-5.4 as answer model (as in the paper), 500 q: {cost('gpt-5.4', (7_000, 1_000), 500):.2f}"
+)
 
 # --- Plan for the agreed caps: $25 Anthropic, $15 OpenAI (2026-12-18) ---
 CAPS = {"anthropic": 25.0, "openai": 15.0}
@@ -90,7 +95,9 @@ budget = {
 print("\nplan within agreed caps")
 for provider, steps in budget.items():
     total = sum(steps.values())
-    print(f" {provider}: {total:.2f} of {CAPS[provider]:.2f}, {CAPS[provider] - total:.2f} in reserve")
+    print(
+        f" {provider}: {total:.2f} of {CAPS[provider]:.2f}, {CAPS[provider] - total:.2f} in reserve"
+    )
     for step, usd in steps.items():
         print(f"  {usd:6.2f}  {step}")
 print(f"  one live Haiku answer costs {load_test / 300:.4f}")

@@ -1,0 +1,24 @@
+# All tunable settings live here. Secrets go in .env, never in this file.
+
+[paths]
+raw = "data/raw/enterprise-rag-bench"
+cache = "data/cache"      # rebuildable outputs, gitignored
+eval_sets = "eval_sets"   # frozen id lists, committed
+
+[spend]
+ledger = "data/spend.jsonl"
+
+[spend.caps_usd]
+anthropic = 25.0
+openai = 15.0
+
+[split]
+seed = 20261218
+dev = 300
+test = 200
+subset_docs = 50000
+hidden_evidence = 40
+
+[bm25]
+url = "http://localhost:9200"
+index = "erb-title-content"

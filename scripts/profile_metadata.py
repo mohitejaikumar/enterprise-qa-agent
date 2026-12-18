@@ -30,7 +30,10 @@ for path in sorted(glob.glob(str(DATA / "release-samples/*_slice_*.zip"))):
         stamps = sorted(int(m[1]) for n in names if (m := re.search(r"__(\d{10})-", n)))
         in_range = sum(1_704_067_200 <= t < 1_861_920_000 for t in stamps)  # 2024 through 2028
         print(f"slack timestamps dated 2024-2028: {in_range}/{len(stamps)}")
-    print(f"{source:13} filename id/date in {hits}/{len(names)}  e.g. {names[-1].split('__')[-1][:70]}")
+    print(
+        f"{source:13} filename id/date in {hits}/{len(names)}"
+        f"  e.g. {names[-1].split('__')[-1][:70]}"
+    )
 
 # Leading "label:" lines show which fields the Hugging Face copy kept as text.
 con.sql(f"""
@@ -43,5 +46,12 @@ con.sql(f"""
 
 for line in open(DATA / "extra_questions.jsonl").read().splitlines()[:6]:
     q = json.loads(line)
-    text = con.execute(f"select content from {docs} where doc_id = ?", [q["expected_doc_ids"][0]]).fetchall()
-    print(f"\nQ: {q['question']}\nA: {q['gold_answer']}\nHF text: {text[0][0][:260]!r} ... {text[0][0][-260:]!r}" if text else f"\nMISSING {q}")
+    text = con.execute(
+        f"select content from {docs} where doc_id = ?", [q["expected_doc_ids"][0]]
+    ).fetchall()
+    print(
+        f"\nQ: {q['question']}\nA: {q['gold_answer']}"
+        f"\nHF text: {text[0][0][:260]!r} ... {text[0][0][-260:]!r}"
+        if text
+        else f"\nMISSING {q}"
+    )
