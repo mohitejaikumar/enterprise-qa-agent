@@ -1,103 +1,55 @@
-"""Estimate API spend per project step. Prices: official pages, checked 2026-12-18.
+"""Estimate the API spend that is left to plan, against the agreed caps.
 
-Token counts per question are assumptions until the first pilot run replaces them with
-measured usage.
+Answer tokens are measured on all 300 dev questions. Judge tokens are measured with gpt-6-luna
+on the 20 pilot answers and scaled to 300; other judges may use more output. (2026-12-18)
 """
 
-# USD per 1M tokens (input, output) at Batch API prices.
-BATCH = {
-    "haiku-5.5": (0.05, 0.25),
-    "sonnet-5.5": (1.00, 5.00),
-    "gpt-5.4": (1.25, 7.50),
-    "gpt-6.1-terra": (0.50, 2.50),
-    "gpt-6-luna": (0.05, 0.25),
-}
-# Tokens per question (input, output, including reasoning).
-ANSWER = (9_000, 1_000)  # ~7K tokens of retrieved text, +30% for Claude's tokenizer
-OFFICIAL_JUDGE = (5_600, 1_050)  # correctness + one call per answer fact (4.9 on average)
-CITATION_JUDGE = (7_900, 850)  # faithfulness + citation support, re-reads the context
-FULL_JUDGE = tuple(a + b for a, b in zip(OFFICIAL_JUDGE, CITATION_JUDGE, strict=True))
+from enterprise_qa.config import load_config
+
+# Tokens per question (input, output, including reasoning), with 5 whole documents as context.
+ANSWER = (13_900, 700)
+OFFICIAL_JUDGE = (4_360, 450)  # correctness, and one call per answer fact
+CITATION_JUDGE = (13_270, 600)  # outcome, faithfulness and citations, re-reading the context
+FULL_JUDGE = (OFFICIAL_JUDGE[0] + CITATION_JUDGE[0], OFFICIAL_JUDGE[1] + CITATION_JUDGE[1])
+SONNET = (2.00, 10.00)  # live price per million tokens, not yet in config.toml
+
+config = load_config()
+PRICES = config.prices
 
 
-def cost(model: str, tokens: tuple[int, int], questions: int) -> float:
-    price_in, price_out = BATCH[model]
-    return questions * (tokens[0] * price_in + tokens[1] * price_out) / 1e6
+def judge(model: str, questions: int, tokens: tuple[int, int] = FULL_JUDGE) -> float:
+    return questions * PRICES[model].usd(*tokens, batch=True)
 
 
-def dev_run(judge: str, generator: str = "haiku-5.5", questions: int = 300) -> float:
-    return cost(generator, ANSWER, questions) + cost(judge, FULL_JUDGE, questions)
+def answers(questions: int) -> float:
+    return questions * PRICES["claude-haiku-5-5"].usd(*ANSWER)
 
 
-def official_run(questions: int) -> float:
-    return cost("haiku-5.5", ANSWER, questions) + cost("gpt-5.4", OFFICIAL_JUDGE, questions)
-
-
-embed = 60 * 0.02  # 50K-document subset, text-embedding-3-small, standard price
-gate_a = {
-    n: sum(cost(m, FULL_JUDGE, n) for m in ("gpt-5.4", "gpt-6.1-terra", "gpt-6-luna"))
-    for n in (30, 60)
-}
-load_test = 300 * (9_000 * 0.10 + 1_000 * 0.50) / 1e6  # live (non-batch) Haiku prices
-
-plans = {
-    "bare minimum": {
-        "embeddings (one API model; rest local)": embed,
-        "Gate A: judge check, 30 answers x 3 judges": gate_a[30],
-        "10 dev runs (300 q, cheap judge)": 10 * dev_run("gpt-6-luna"),
-        "3 phase-end test runs (200 q, cheap judge)": 3 * dev_run("gpt-6-luna", questions=200),
-        "baseline + final, GPT-5.4 judge, 200 test q": 2 * official_run(200),
-        "load test (300 live answers)": load_test,
-    },
-    "recommended": {
-        "embeddings (one API model; rest local)": embed,
-        "Gate A: judge check, 60 answers x 3 judges": gate_a[60],
-        "15 dev runs (300 q, cheap judge)": 15 * dev_run("gpt-6-luna"),
-        "4 phase-end test runs (200 q, cheap judge)": 4 * dev_run("gpt-6-luna", questions=200),
-        "1 dev run with Sonnet 5.5 answers": dev_run("gpt-6-luna", "sonnet-5.5"),
-        "baseline + final, GPT-5.4 judge, all 500 q": 2 * official_run(500),
-        "load test (300 live answers)": load_test,
-    },
-}
-for name, steps in plans.items():
-    total = sum(steps.values())
-    print(f"\n{name}")
-    for step, usd in steps.items():
-        print(f"  {usd:6.2f}  {step}")
-    print(f"  {total:6.2f}  subtotal;  {total * 1.3:.2f} with 30% buffer")
-
-print("\nif the cheap judge fails Gate A, each 300 q dev run costs:")
-for judge in ("gpt-6-luna", "gpt-6.1-terra", "gpt-5.4"):
-    print(f"  {dev_run(judge):6.2f}  {judge}")
-print(f"full-corpus embedding, 616M tokens: small {616 * 0.02:.2f}, large {616 * 0.13:.2f}")
-print(
-    f"GPT-5.4 as answer model (as in the paper), 500 q: {cost('gpt-5.4', (7_000, 1_000), 500):.2f}"
-)
-
-# --- Plan for the agreed caps: $25 Anthropic, $15 OpenAI (2026-12-18) ---
-CAPS = {"anthropic": 25.0, "openai": 15.0}
-budget = {
+sonnet_answer = (ANSWER[0] * SONNET[0] + ANSWER[1] * SONNET[1]) / 1e6
+plan = {
     "openai": {
-        "embeddings: text-embedding-3-small on the subset": embed,
-        "Gate A: 30 answers x 3 judges": gate_a[30],
-        "judge 10 dev runs (300 q, gpt-6-luna)": 10 * cost("gpt-6-luna", FULL_JUDGE, 300),
-        "judge 3 phase-end test runs (200 q, gpt-6-luna)": 3 * cost("gpt-6-luna", FULL_JUDGE, 200),
-        "judge the Sonnet comparison run": cost("gpt-6-luna", FULL_JUDGE, 300),
-        "judge baseline + final (200 test q, gpt-5.4)": 2 * cost("gpt-5.4", OFFICIAL_JUDGE, 200),
+        "embeddings: text-embedding-3-small on the 50K subset": 60 * 0.02,
+        "Gate A: 30 answers x 3 judges": sum(judge(m, 30) for m in config.judging.candidates),
+        "judge 10 dev runs (300 q, gpt-6-luna)": 10 * judge("gpt-6-luna", 300),
+        "judge 3 phase-end test runs (200 q, gpt-6-luna)": 3 * judge("gpt-6-luna", 200),
+        "judge the Sonnet comparison (100 q, gpt-6-luna)": judge("gpt-6-luna", 100),
+        "baseline + final, official metrics (200 test q, gpt-5.4)": 2
+        * judge("gpt-5.4", 200, OFFICIAL_JUDGE),
     },
     "anthropic": {
-        "answers for 10 dev runs (Haiku)": 10 * cost("haiku-5.5", ANSWER, 300),
-        "answers for 3 phase-end test runs (Haiku)": 3 * cost("haiku-5.5", ANSWER, 200),
-        "answers for the Sonnet comparison run": cost("sonnet-5.5", ANSWER, 300),
-        "answers for baseline + final (Haiku)": 2 * cost("haiku-5.5", ANSWER, 200),
-        "load test (300 live answers, Haiku)": load_test,
+        "answers for 10 dev runs (300 q, Haiku)": 10 * answers(300),
+        "answers for 3 phase-end test runs (200 q, Haiku)": 3 * answers(200),
+        "answers for the Sonnet comparison (100 q)": 100 * sonnet_answer,
+        "answers for baseline + final (200 test q, Haiku)": 2 * answers(200),
+        "load test (300 answers, Haiku)": answers(300),
     },
 }
-print("\nplan within agreed caps")
-for provider, steps in budget.items():
-    total = sum(steps.values())
-    print(
-        f" {provider}: {total:.2f} of {CAPS[provider]:.2f}, {CAPS[provider] - total:.2f} in reserve"
-    )
+for provider, steps in plan.items():
+    total, cap = sum(steps.values()), config.spend.caps_usd[provider]
+    print(f"{provider}: {total:.2f} of {cap:.2f}, {cap - total:.2f} in reserve")
     for step, usd in steps.items():
         print(f"  {usd:6.2f}  {step}")
-print(f"  one live Haiku answer costs {load_test / 300:.4f}")
+
+print("\none 300-question dev run with all metrics, by judge (batch price)")
+for model in config.judging.candidates:
+    print(f"  {judge(model, 300):6.2f}  {model}")
