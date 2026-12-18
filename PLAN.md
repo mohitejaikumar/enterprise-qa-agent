@@ -10,7 +10,7 @@
 - [x] Project setup: uv, config file, spend ledger that stops before either cap
 - [x] `DATA.md`: sources, lengths, question types, 10 example questions
 - [x] Freeze the 300/200 split, the 50K subset and the 40 hidden-evidence questions
-- [ ] Retrieval metrics, then BM25 on the full corpus. **Check:** document recall@10 close to the paper's 68.4%
+- [x] Retrieval metrics, then BM25 on the full corpus. **Check:** document recall@10 close to the paper's 68.4%
 - [ ] 20-question pilot to replace the token assumptions in the budget
 - [ ] **Gate A:** eval tooling and judge. Owner labels 30 answers
 - [ ] BM25 top-5 baseline with answers, logged in `EVALS.md`
