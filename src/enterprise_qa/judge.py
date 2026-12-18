@@ -100,7 +100,7 @@ ABSTENTION_TEXT = "The available documents do not contain the answer to this que
 NOT_JUDGED = "not judged yet"
 UNANSWERABLE: QuestionType = "info_not_found"
 
-CallKind = Literal["correctness", "fact", "outcome", "faithfulness", "citations"]
+CallKind = Literal["correctness", "fact", "outcome", "faithfulness", "citations", "context"]
 SentenceVerdict = Literal[
     "supported", "unsupported", "absence_true", "absence_false", "no_claim"
 ]  # fmt: skip
@@ -172,12 +172,23 @@ class CitationsOutput(_Output):
     groups: list[GroupItem]
 
 
+class ContextItem(_Output):
+    id: str
+    reason: str
+    verdict: Literal["found", "missing"]
+
+
+class ContextOutput(_Output):
+    facts: list[ContextItem]
+
+
 OUTPUTS: dict[CallKind, type[_Output]] = {
     "correctness": CorrectnessOutput,
     "fact": FactOutput,
     "outcome": OutcomeOutput,
     "faithfulness": FaithfulnessOutput,
     "citations": CitationsOutput,
+    "context": ContextOutput,  # used by context_recall.py
 }
 
 
@@ -273,7 +284,7 @@ def _chunks_by_sentence(judged: Iterable[tuple[str, str]]) -> dict[str, list[str
     return chunks
 
 
-def _request(model: str, kind: CallKind, prompt: str, ids: tuple[str, ...] = ()) -> Call:
+def request(model: str, kind: CallKind, prompt: str, ids: tuple[str, ...] = ()) -> Call:
     limit = LIST_MAX_OUTPUT + LIST_MAX_OUTPUT_PER_ITEM * len(ids) if ids else SINGLE_MAX_OUTPUT
     body: dict[str, Any] = {
         "model": model,
@@ -310,17 +321,17 @@ def build_calls(
     if text and not answer.abstained:
         data = {"question": question.question, "answer": text}
         prompt = prompts.OUTCOME.format(data=json.dumps(data, ensure_ascii=False))
-        calls["outcome"] = _request(model, "outcome", prompt)
+        calls["outcome"] = request(model, "outcome", prompt)
     if official and text:
         prompt = prompts.CORRECTNESS.format(
             query=_unfenced(question.question),
             gold_answer=_unfenced(question.gold_answer),
             candidate_answer=text,
         )
-        calls["correctness"] = _request(model, "correctness", prompt)
+        calls["correctness"] = request(model, "correctness", prompt)
         for i, fact in enumerate(question.answer_facts, start=1):
             prompt = prompts.FACT.format(answer=text, statement=_unfenced(fact))
-            calls[f"fact {i}"] = _request(model, "fact", prompt)
+            calls[f"fact {i}"] = request(model, "fact", prompt)
     if not citations or answer.abstained or not answer.sentences:
         return calls
 
@@ -335,7 +346,7 @@ def build_calls(
             {"id": f"S{i}", "text": s.text} for i, s in enumerate(answer.sentences, start=1)
         ],
     }
-    calls["faithfulness"] = _request(
+    calls["faithfulness"] = request(
         model,
         "faithfulness",
         prompts.FAITHFULNESS.format(data=json.dumps(shown, ensure_ascii=False)),
@@ -355,7 +366,7 @@ def build_calls(
             {"id": s, "sentence": s, "documents": sorted(label[c] for c in chunks)}
             for s, chunks in groups.items()
         ]
-        calls["citations"] = _request(
+        calls["citations"] = request(
             model,
             "citations",
             prompts.CITATIONS.format(data=json.dumps(shown, ensure_ascii=False)),
@@ -373,6 +384,8 @@ def parse_output(call: Call, text: str) -> _Output:
     returned: list[str] = []
     if isinstance(output, FaithfulnessOutput):
         returned = [item.id for item in output.sentences]
+    elif isinstance(output, ContextOutput):
+        returned = [item.id for item in output.facts]
     elif isinstance(output, CitationsOutput):
         returned = [item.id for item in (*output.pairs, *output.groups)]
         if any("-C" not in p.id for p in output.pairs) or any("-C" in g.id for g in output.groups):
@@ -1254,7 +1267,7 @@ def unpaid(calls: Iterable[Call], cache: Cache, pending: Iterable[Batch]) -> lis
 
 
 def make_calls(
-    calls: Sequence[Call], args: argparse.Namespace, cache: Cache, ledger: Ledger
+    calls: Sequence[Call], cache: Cache, ledger: Ledger, *, batch: bool, run: str
 ) -> None:
     """Pay for the missing verdicts, live or as a batch."""
     batches = Batches(None, cache, ledger)
@@ -1267,12 +1280,11 @@ def make_calls(
     print(f"{len(todo)} calls to make, {retries} of them retries of earlier errors")
     if not todo:
         return
-    if args.command == "submit":
-        batch = batches.submit(todo)
-        print(f"submitted {batch.batch_id}, worst case ${batch.worst_usd:.2f}")
+    if batch:
+        sent = batches.submit(todo)
+        print(f"submitted {sent.batch_id}, worst case ${sent.worst_usd:.2f}")
         return
     reserved = sum(b.worst_usd for b in pending)
-    run = f"judge {args.answers.stem}"
     run_live(todo, batches.client, cache, ledger, run=run, reserved_usd=reserved)
 
 
@@ -1292,7 +1304,10 @@ def judge_answers(args: argparse.Namespace, cache: Cache, ledger: Ledger) -> Non
         return
     if args.command != "report":
         with single_process(cache.directory):
-            make_calls(list(calls.values()), args, cache, ledger)
+            make_calls(
+                list(calls.values()), cache, ledger,
+                batch=args.command == "submit", run=f"judge {args.answers.stem}",
+            )  # fmt: skip
     if args.command == "submit":
         print("run `collect` later, then `report`")
         return

@@ -39,6 +39,10 @@ One sentence of our answer that states something checkable. It is supported or u
 The share of a question's gold documents found among the top k distinct documents retrieved.
 _Avoid_: plain "recall"
 
+**Context recall@k**:
+The share of a question's answer facts whose information is found in the top k chunks retrieved. Facts that only forbid something are left out.
+_Avoid_: using it for document recall, which counts documents and not facts
+
 **Unanswerable question**:
 One of the benchmark's 20 questions whose answer is not in the corpus.
 _Avoid_: info-not-found question, no-answer question

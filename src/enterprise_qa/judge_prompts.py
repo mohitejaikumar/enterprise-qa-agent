@@ -134,3 +134,20 @@ Return one entry per pair and one per group, with the same ids and in the same o
 Input:
 {data}
 """.strip()
+
+CONTEXT = """
+Decide which facts can be found in a set of retrieved passages.
+
+The input is a JSON object with a question, the passages, and facts that a good answer to the question should contain. Use the question only to understand what a fact refers to. It is not evidence. Only the passages are evidence. Do not use your own knowledge.
+
+Some facts are worded as a rule, such as "The answer must state that the limit is 5". Judge only the information in them, here that the limit is 5.
+
+Give every fact exactly one verdict:
+- "found": the passages state all the information in the fact, or it follows directly from them. Names, numbers, dates and conditions must match. Different wording is fine, and several passages may support it together.
+- "missing": at least one part of the fact is not in the passages, or the passages only contradict it. Being about the same topic is not enough. If you are unsure, choose "missing".
+
+Return one entry per fact, with the same ids and in the same order. Keep each reason to one sentence. For "missing", name the part that is not there.
+
+Input:
+{data}
+""".strip()
