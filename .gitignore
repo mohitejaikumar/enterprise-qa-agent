@@ -2,6 +2,7 @@
 issues
 task
 AGENT.md
+CLAUDE.md
 
 # Datasets and caches (re-downloadable, too large for git)
 data/

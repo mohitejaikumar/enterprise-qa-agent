@@ -59,7 +59,15 @@ Gates A-G are open until eval numbers exist.
 ## D14. Git (2026-12-18)
 - **Choice:** Signed commits, committed locally at each meaningful step, pushed only on the owner's word. Planned as a public repo without the dataset or keys.
 
+## D15. Gate A: our own judge, not a framework (2026-12-18)
+- **Question:** What decides whether an answer is correct, supported by its sources and properly cited?
+- **Options:** Our own judge reusing the benchmark's published prompts; RAGAS; DeepEval; TruLens.
+- **Evidence:** Source code review. RAGAS divides by the verdicts returned, so a skipped claim raises the score. DeepEval passes "borderline" claims by default. None of the three scores each citation separately, and we found no OpenAI Batch support in them.
+- **Choice:** Our own judge. Benchmark prompts for correctness and completeness, our own for faithfulness and citations.
+- **Consequences:** We own its bugs, so it needs tests. A failed judge call is reported as an error, never counted as a score. The judge model is still open: the owner's 30 labels (D11) decide it.
+
 ## Open
+- Judge model, decided by the 30 labels.
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
 ## Facts checked
@@ -69,3 +77,4 @@ Gates A-G are open until eval numbers exist.
 - `data/` is gitignored; profiling scripts live in `scripts/`.
 - Four raw document ids are each shared by two different documents. We merge each pair, because `qst_0413` needs both tickets behind one id.
 - The Phase 0 BM25 baseline uses OpenSearch with its standard analyzer, only because the paper did. This does not decide Gate D.
+- `CLAUDE.md` stays out of the public repo.
