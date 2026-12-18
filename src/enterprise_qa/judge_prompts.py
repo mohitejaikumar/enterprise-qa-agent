@@ -142,8 +142,10 @@ The input is a JSON object with a question, the passages, and facts that a good 
 
 Some facts are worded as a rule, such as "The answer must state that the limit is 5". Judge only the information in them, here that the limit is 5.
 
+Look for the new information that a fact adds to the question. Details that only repeat how the question describes its subject, such as who asked or what kind of company it is, do not have to be stated again, as long as a passage is clearly about that subject. If other passages are about a different subject or give a different value, judge by the passage that is about the subject of the question.
+
 Give every fact exactly one verdict:
-- "found": the passages state all the information in the fact, or it follows directly from them. Names, numbers, dates and conditions must match. Different wording is fine, and several passages may support it together.
+- "found": the passages state all of that information, or it follows directly from them. Names, numbers, dates and conditions must match. Different wording is fine, and several passages may support it together.
 - "missing": at least one part of the fact is not in the passages, or the passages only contradict it. Being about the same topic is not enough. If you are unsure, choose "missing".
 
 Return one entry per fact, with the same ids and in the same order. Keep each reason to one sentence. For "missing", name the part that is not there.
