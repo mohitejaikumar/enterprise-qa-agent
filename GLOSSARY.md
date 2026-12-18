@@ -28,7 +28,7 @@ _Avoid_: excerpt, snippet
 A document the benchmark marks as required to answer a question.
 _Avoid_: relevant document, expected document
 
-**Answer fact**: ohk with 
+**Answer fact**:
 One atomic statement the benchmark says a correct answer should contain.
 _Avoid_: claim (a claim is made by our answer)
 

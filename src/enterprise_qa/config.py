@@ -49,11 +49,38 @@ class Bm25(BaseModel):
     index: str
 
 
+class Answering(BaseModel):
+    model: str
+    effort: str
+    top_k: int
+    max_output_tokens: int
+
+
+class Judging(BaseModel):
+    candidates: list[str]
+
+
+class Price(BaseModel):
+    """US dollars per million tokens, not batched."""
+
+    provider: str
+    input: float
+    output: float
+    batch_discount: float = 0.5
+
+    def usd(self, input_tokens: int, output_tokens: int, batch: bool = False) -> float:
+        full = (input_tokens * self.input + output_tokens * self.output) / 1_000_000
+        return full * self.batch_discount if batch else full
+
+
 class Config(BaseModel):
     paths: Paths
     spend: Spend
     split: Split
     bm25: Bm25
+    answering: Answering
+    judging: Judging
+    prices: dict[str, Price]
 
 
 @cache

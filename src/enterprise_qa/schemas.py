@@ -41,3 +41,40 @@ class Retrieval(BaseModel):
     question_id: str
     doc_ids: list[str]
     latency_ms: float | None = None
+
+
+class ContextChunk(BaseModel):
+    """One passage shown to the answering model. Phase 0 shows whole documents."""
+
+    chunk_id: str
+    doc_id: str
+    title: str
+    text: str
+
+
+class Citation(BaseModel):
+    chunk_id: str
+    quote: str | None = None  # the Phase 0 baseline cites chunks without quotes
+
+
+class Sentence(BaseModel):
+    text: str  # without citation markers
+    citations: list[Citation] = []
+
+
+class Answer(BaseModel):
+    """One generated answer with the exact context the model saw, so it can be judged alone."""
+
+    question_id: str
+    sentences: list[Sentence]
+    abstained: bool  # the model said the context does not hold the answer
+    context: list[ContextChunk]
+    model: str
+    input_tokens: int
+    output_tokens: int
+    usd: float
+    latency_ms: float
+
+    @property
+    def text(self) -> str:
+        return " ".join(s.text for s in self.sentences)

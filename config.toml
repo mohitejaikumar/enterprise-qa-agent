@@ -22,3 +22,33 @@ hidden_evidence = 40
 [bm25]
 url = "http://localhost:9200"
 index = "erb-title-content"
+
+[answering]
+model = "claude-haiku-5-5"
+effort = "low"
+top_k = 5
+max_output_tokens = 4000
+
+[judging]
+candidates = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.4"]   # compared on the 30 labels, winner still open
+
+# Dollars per million tokens without batching, checked 2026-12-18. Batch costs half.
+[prices."claude-haiku-5-5"]   # prompts up to 100K tokens only
+provider = "anthropic"
+input = 0.10
+output = 0.50
+
+[prices."gpt-6-luna"]
+provider = "openai"
+input = 0.10
+output = 0.50
+
+[prices."gpt-6.1-terra"]
+provider = "openai"
+input = 1.00
+output = 5.00
+
+[prices."gpt-5.4"]
+provider = "openai"
+input = 2.50
+output = 15.00
