@@ -1,0 +1,10 @@
+.sandcastle
+issues
+task
+AGENT.md
+
+# Datasets and caches (re-downloadable, too large for git)
+data/
+
+# Secrets
+.env

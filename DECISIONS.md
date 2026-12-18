@@ -1,0 +1,69 @@
+# Decisions
+
+One entry per decision: context, options, evidence, choice, consequences.
+Gates A-G are open until eval numbers exist.
+
+## D1. Project headline: trustworthy citations (2026-12-18)
+- **Context:** At least 25 public repos already use EnterpriseRAG-Bench.
+- **Options:** benchmark score; trustworthy citations; production latency and ops.
+- **Choice:** Trustworthy citations (validated judge, measured citation precision and recall), supported by latency work.
+- **Consequences:** The official metrics do not score citations, so we build and validate those ourselves.
+
+## D2. Corpus scale: subset for experiments, full corpus for the winner (2026-12-18)
+- **Evidence:** 511,962 documents, ~616M tokens (characters / 4). One full embedding pass is ~$12 (text-embedding-3-small) or ~$80 (3-large).
+- **Choice:** ~50K-document subset: every gold document plus distractors sampled in proportion to source. BM25 runs on both sizes.
+- **Consequences:** Recall falls as the corpus grows (paper, section 6.2), so subset scores are optimistic and must be labelled.
+
+## D3. Support all nine sources (2026-12-18)
+- **Choice:** Careful parsers for Slack, Gmail, Jira/Linear and Confluence; simpler ones for Drive, HubSpot, Fireflies and GitHub.
+
+## D4. Split: 300 dev / 200 test (2026-12-18)
+- **Context:** The dataset ships one 500-question split.
+- **Choice:** Stratified by question type, frozen as committed ID lists. Test runs only at phase ends and never informs a choice.
+- **Consequences:** A 70% score has a margin of about +/-5 points on dev and +/-6 on test. Report confidence intervals and paired comparisons.
+
+## D5. Report official metrics and our own (2026-12-18)
+- **Choice:** Official: correctness, completeness, document recall, invalid extra documents. Ours: faithfulness, citation precision/recall, MRR/nDCG. Report k=5 and k=10.
+
+## D6. Anthropic answers, OpenAI judges (2026-12-18)
+- **Why:** A judge tends to favour its own model family. Exact models are chosen at Gates A and F.
+
+## D7. A citation is a chunk plus an exact quote (2026-12-18)
+- **Choice:** Clicking opens our document page with the quote highlighted, labelled with the native ID where one exists.
+- **Consequences:** A quote that is not in the chunk word for word makes the citation invalid. Enforcement is Gate F.
+
+## D8. Goal: beat our own baseline, use the paper as an outside check (2026-12-18)
+- **Why:** The paper's correctness scores depend on GPT-5.4 writing the answers, so ours do not compare directly. Document recall does.
+- **Choice, in order:** (1) reproduce the paper's BM25 document recall (68.4% at k=10); (2) at least +10 points of document recall over our BM25 on the full corpus; (3) at least 90% citation precision with a human-checked judge; (4) deployed app with measured P95/P99.
+- **Consequences:** Targets 2 and 3 are provisional until Phase 0 numbers exist.
+
+## D9. Budget: hard caps of $25 Anthropic and $15 OpenAI (2026-12-18)
+- **Evidence:** `scripts/estimate_budget.py`. Token counts are assumptions until a 20-question pilot.
+- **Consequences:** OpenAI is the tight side. GPT-5.4 judges only the baseline and final runs, on the 200 test questions. Retrieval experiments use free local models wherever possible.
+
+## D10. Metadata comes from the repo's original JSON files (2026-12-18)
+- **Evidence:** The Hugging Face and zip exports keep only title and content. The JSON files hold authors, dates, channels, assignees and participants; checked on one file per source.
+- **Choice:** Use metadata for filters and citations. Run BM25 on title + content only to match the paper, then test metadata in the searchable text as its own row.
+
+## D11. Gate A uses 30 answers hand-labelled by the owner (2026-12-18)
+- **Choice:** Labelled before seeing the judge's verdict, deliberately including likely failures. Labels cover answer correctness and whether each citation supports its sentence.
+- **Consequences:** 30 is thin: 27/30 agreement has a 95% interval of 74-97%. Report the interval.
+
+## D12. 40 extra hidden-evidence questions (2026-12-18)
+- **Choice:** Take answerable dev questions, hide their gold documents from search, and expect "I don't know". Reported separately from the 20 official unanswerable questions.
+- **Consequences:** A near-duplicate document may still hold the answer, so failures need a manual look.
+
+## D13. Public demo searches the 50K subset (2026-12-18)
+- **Choice:** The app states its corpus size. Example questions are cached; live questions are limited per visitor, with a daily cap of 100 (~$0.14/day at estimated Haiku prices).
+
+## D14. Git (2026-12-18)
+- **Choice:** Signed commits, committed locally at each meaningful step, pushed only on the owner's word. Planned as a public repo without the dataset or keys.
+
+## Open
+- Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
+
+## Facts checked
+- The paper's BM25 and vector baselines index title + content fields only, not metadata (`index_document_bm25.py`, `index_document_vectors.py`). Its shell agent searched the original JSON files, so it could see metadata.
+
+## Minor
+- `data/` is gitignored; profiling scripts live in `scripts/`.
