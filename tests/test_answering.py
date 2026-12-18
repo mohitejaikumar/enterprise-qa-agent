@@ -319,3 +319,11 @@ def test_choose_questions_stays_inside_the_split(tmp_path):
     assert answering.choose_questions(questions, ["q0", "q3"], None, ids) == [questions[3]]
     with pytest.raises(SystemExit, match="1 ids"):
         answering.choose_questions(questions, ["q0"], None, ids)
+
+
+def test_saved_answers_survive_unusual_line_separators(budget, tmp_path):
+    chunks = [CHUNKS[0].model_copy(update={"text": "one\u2028two\x85three"}), *CHUNKS[1:]]
+    answer = ask(FakeClient(reply("A is 4 [1].")), budget, chunks)
+    path = tmp_path / "answers.jsonl"
+    path.write_text(answer.model_dump_json() + "\n")
+    assert answering.read_jsonl(path, Answer) == {"q1": answer}

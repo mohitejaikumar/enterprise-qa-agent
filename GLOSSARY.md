@@ -33,7 +33,7 @@ One atomic statement the benchmark says a correct answer should contain.
 _Avoid_: claim (a claim is made by our answer)
 
 **Claim**:
-One checkable statement made by our answer.
+One sentence of our answer that states something checkable. It is supported or unsupported as a whole.
 
 **Document recall@k**:
 The share of a question's gold documents found among the top k distinct documents retrieved.

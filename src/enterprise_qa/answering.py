@@ -336,7 +336,9 @@ def failures_path(answers: Path) -> Path:
 def read_jsonl[T: Answer | Failure](path: Path, schema: type[T]) -> dict[str, T]:
     if not path.exists():
         return {}
-    rows = [schema.model_validate_json(line) for line in path.read_text().splitlines()]
+    # Document text can hold characters that splitlines() would also treat as line ends.
+    lines = path.read_text().split("\n")
+    rows = [schema.model_validate_json(line) for line in lines if line]
     return {row.question_id: row for row in rows}
 
 
