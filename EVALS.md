@@ -41,7 +41,7 @@
 **Failure examples (dev)**
 
 - `qst_0178` (semantic): asks about "low bit math" and "the safest numeric mode"; the pull request says "precision annealing" and "kernel stability thresholds". Not in the top 50.
-- `qst_0014` (basic): rollback approach of an air-gapped healthcare customer. The right call transcript is at rank 24, behind similar calls.
+- `qst_0014` (basic): rollback approach of an air-gapped healthcare customer. The right call transcript is at rank 24. Three of the top five are CRM records of other healthcare customers.
 - `qst_0303` (intra-document): who signs off the capacity intake rubric. Right document at rank 24.
 - `qst_0410` (constrained): 502 errors with a large metadata header. The right Slack thread is at rank 40; its title is only the channel name, "support".
 - `qst_0417` (conflicting): signing backup manifests. Both gold documents just miss, at ranks 12 and 13.
