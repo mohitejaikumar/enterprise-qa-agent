@@ -1,0 +1,11 @@
+{
+  "scored": 282,
+  "unlabelled": 18,
+  "metrics": {
+    "recall@5": 0.6023049645390071,
+    "recall@10": 0.6644109535066982,
+    "mrr": 0.5897866121116879
+  },
+  "system": "bm25-full",
+  "run_sha256": "1e43304c7ec7b2ff6a84c5b0ec4fb6e9d6596f04c4edf7782d5c67275c6f5a2b"
+}

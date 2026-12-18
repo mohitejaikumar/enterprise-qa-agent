@@ -78,3 +78,4 @@ Gates A-G are open until eval numbers exist.
 - Four raw document ids are each shared by two different documents. We merge each pair, because `qst_0413` needs both tickets behind one id.
 - The Phase 0 BM25 baseline uses OpenSearch with its standard analyzer, only because the paper did. This does not decide Gate D.
 - `CLAUDE.md` stays out of the public repo.
+- CI re-scores the dev run saved in `baselines/` and cannot search again, so after changing retrieval, search again and run `regression check RUN.jsonl`. It downloads only the questions file (409 KB, fixed revision and checksum).

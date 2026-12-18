@@ -4,6 +4,7 @@
 raw = "data/raw/enterprise-rag-bench"
 cache = "data/cache"      # rebuildable outputs, gitignored
 eval_sets = "eval_sets"   # frozen id lists, committed
+baselines = "baselines"   # dev run and minimum scores that CI checks, committed
 
 [spend]
 ledger = "data/spend.jsonl"

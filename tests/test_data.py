@@ -3,12 +3,15 @@ import pytest
 from enterprise_qa.config import load_config
 from enterprise_qa.data import iter_documents, load_questions
 
-needs_data = pytest.mark.skipif(
-    not load_config().paths.documents.exists(), reason="dataset not downloaded"
+needs_questions = pytest.mark.skipif(
+    not load_config().paths.questions.exists(), reason="questions file not downloaded"
+)
+needs_documents = pytest.mark.skipif(
+    not load_config().paths.documents.exists(), reason="documents file (1.4 GB) not downloaded"
 )
 
 
-@needs_data
+@needs_questions
 def test_questions_load_with_labels():
     questions = load_questions()
     assert len(questions) == 500
@@ -16,12 +19,13 @@ def test_questions_load_with_labels():
     assert unlabelled == {"high_level", "info_not_found"}
 
 
-@needs_data
+@needs_questions
 def test_gold_ids_are_distinct_per_question():
     assert all(len(q.gold_doc_ids) == len(set(q.gold_doc_ids)) for q in load_questions())
 
 
-@needs_data
+@needs_questions
+@needs_documents
 def test_documents_stream_one_per_id_without_losing_text():
     docs = {}
     count = 0

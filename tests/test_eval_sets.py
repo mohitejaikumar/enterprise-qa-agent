@@ -10,8 +10,11 @@ from enterprise_qa.eval_sets import FrozenFileChanged, allocate, write_frozen
 
 CONFIG = load_config().split
 
-needs_data = pytest.mark.skipif(
-    not load_config().paths.documents.exists(), reason="dataset not downloaded"
+needs_questions = pytest.mark.skipif(
+    not load_config().paths.questions.exists(), reason="questions file not downloaded"
+)
+needs_documents = pytest.mark.skipif(
+    not load_config().paths.documents.exists(), reason="documents file (1.4 GB) not downloaded"
 )
 
 
@@ -38,7 +41,7 @@ def test_split_is_disjoint_and_sorted():
     assert all(ids == sorted(ids) for ids in split.values())
 
 
-@needs_data
+@needs_questions
 def test_split_has_exact_counts_per_type(questions):
     split = eval_sets.load_split()
     assert {*split["dev"], *split["test"]} == questions.keys()
@@ -57,7 +60,7 @@ def test_split_has_exact_counts_per_type(questions):
     }  # fmt: skip
 
 
-@needs_data
+@needs_questions
 def test_no_gold_document_serves_both_dev_and_test(questions):
     gold = {
         name: {doc_id for id_ in ids for doc_id in questions[id_].gold_doc_ids}
@@ -66,13 +69,15 @@ def test_no_gold_document_serves_both_dev_and_test(questions):
     assert not gold["dev"] & gold["test"]
 
 
-@needs_data
+@needs_questions
+@needs_documents
 def test_frozen_files_match_a_rebuild(files):
     directory = load_config().paths.eval_sets
     assert {name: (directory / name).read_text() for name in files} == files
 
 
-@needs_data
+@needs_questions
+@needs_documents
 def test_build_ignores_row_order_but_not_seed(questions, doc_sources, files):
     rng = random.Random(0)
     shuffled_questions = list(questions.values())
@@ -86,7 +91,8 @@ def test_build_ignores_row_order_but_not_seed(questions, doc_sources, files):
     assert all(rebuilt[name] != files[name] for name in files)
 
 
-@needs_data
+@needs_questions
+@needs_documents
 def test_subset_holds_all_gold_and_proportional_distractors(questions, doc_sources):
     lines = (load_config().paths.eval_sets / eval_sets.SUBSET_FILE).read_text().splitlines()
     assert lines == sorted(lines)
@@ -103,7 +109,7 @@ def test_subset_holds_all_gold_and_proportional_distractors(questions, doc_sourc
         assert abs(distractors[source] - expected) < 1
 
 
-@needs_data
+@needs_questions
 def test_hidden_evidence_is_single_gold_dev_questions(questions):
     hidden = eval_sets.load_hidden_evidence()
     ids = [h.question_id for h in hidden]
@@ -133,7 +139,8 @@ def test_frozen_files_are_never_overwritten(tmp_path):
     assert {p.name: p.read_text() for p in directory.iterdir()} == original
 
 
-@needs_data
+@needs_questions
+@needs_documents
 def test_cli_is_quiet_when_identical_and_refuses_changes(tmp_path, monkeypatch, capsys, files):
     config = load_config()
     paths = config.paths.model_copy(update={"eval_sets": tmp_path})

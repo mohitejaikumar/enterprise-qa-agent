@@ -1,0 +1,45 @@
+name: CI
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # Gold labels only (409 KB). The 1.4 GB documents file is never downloaded here.
+      QUESTIONS_URL: https://huggingface.co/datasets/onyx-dot-app/EnterpriseRAG-Bench/resolve/69916e31c68aa5963c00248fd7f0bc12d04fd235/data/questions/test.parquet
+      QUESTIONS_SHA256: e25066f4eff3843dd0f3df0d1348113471e072e75007ffe390a0aa83f2a80af2
+      QUESTIONS_FILE: data/raw/enterprise-rag-bench/questions.parquet
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.9"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check
+
+      - name: Check formatting
+        run: uv run ruff format --check
+
+      - name: Download gold labels
+        run: |
+          curl --fail --silent --show-error --location --retry 5 --create-dirs --output "$QUESTIONS_FILE" "$QUESTIONS_URL"
+          echo "$QUESTIONS_SHA256  $QUESTIONS_FILE" | sha256sum --check
+
+      - name: Run tests
+        run: uv run pytest -rs
+
+      - name: Check retrieval against the baseline
+        run: uv run python -m enterprise_qa.regression check

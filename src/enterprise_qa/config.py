@@ -13,11 +13,13 @@ class Paths(BaseModel):
     raw: Path
     cache: Path
     eval_sets: Path
+    baselines: Path
 
     def model_post_init(self, _context: object) -> None:
         self.raw = ROOT / self.raw
         self.cache = ROOT / self.cache
         self.eval_sets = ROOT / self.eval_sets
+        self.baselines = ROOT / self.baselines
 
     @property
     def documents(self) -> Path:
