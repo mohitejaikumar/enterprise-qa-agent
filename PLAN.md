@@ -1,7 +1,7 @@
 # Plan
 
 **Current phase:** 0, data, baseline and eval harness
-**Next gate:** A, eval tooling
+**Next gate:** A, second half: which judge model. Waiting on the owner's 30 labels
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
@@ -11,8 +11,8 @@
 - [x] `DATA.md`: sources, lengths, question types, 10 example questions
 - [x] Freeze the 300/200 split, the 50K subset and the 40 hidden-evidence questions
 - [x] Retrieval metrics, then BM25 on the full corpus. **Check:** document recall@10 close to the paper's 68.4%
-- [ ] 20-question pilot to replace the token assumptions in the budget
-- [ ] **Gate A:** eval tooling and judge. Owner labels 30 answers
+- [x] 20-question pilot to replace the token assumptions in the budget
+- [ ] **Gate A:** our own judge is built (D15). Owner labels 30 answers, which picks the judge model
 - [ ] BM25 top-5 baseline with answers, logged in `EVALS.md`
 
 ## Phase 1: Ingestion
