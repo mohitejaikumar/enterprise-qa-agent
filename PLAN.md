@@ -30,6 +30,7 @@
 - [ ] Chunk ids in context, a citation and quote per sentence, unsupported sentences flagged
 - [ ] "I don't know" behaviour: false refusals against hallucinations
 - [ ] **Gate F:** citation enforcement
+- [ ] Answer regression suite: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money
 
 ## Phase 4: Deploy and measure latency
 - [ ] FastAPI backend, web UI with clickable citations, streaming
