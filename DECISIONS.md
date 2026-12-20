@@ -107,3 +107,6 @@ Gates A-G are open until eval numbers exist.
 - The Phase 0 BM25 baseline uses OpenSearch with its standard analyzer, only because the paper did. This does not decide Gate D.
 - `CLAUDE.md` stays out of the public repo.
 - CI re-scores the dev run saved in `baselines/` and cannot search again, so after changing retrieval, search again and run `regression check RUN.jsonl`. It downloads only the questions file (409 KB, fixed revision and checksum).
+- A parsed document is metadata plus blocks: one Slack message, email, call turn, comment or page section each. Only the fields the benchmark itself searches go into blocks; the rest is metadata.
+- A document's location is the folder it is in, not the channel or space its record names, because comparing the two reveals documents misfiled on purpose (LEARNINGS 19).
+- The original JSON files are read from the repo archive at commit `1c78f18` and kept as one parquet file instead of 511,962 small ones.

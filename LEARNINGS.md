@@ -61,6 +61,16 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 14. Small data bugs hide in real text
 - Four document ids are each shared by two different documents, and one question needs both. Some answers contain Unicode line separators, which Python's `splitlines()` treats as line ends, so reading saved answers broke until we split on `\n` only.
 
+### 19. The original files carried the benchmark's answer key
+- **What happened:** To imitate a messy company, the benchmark moved documents into wrong folders on purpose, and its JSON files still say so (`original_location`, `dataset_noise_document`). A quieter leak: the record's own `channel` or `space` names the old place, so comparing it with the folder reveals the moved ones (22,388 of 22,415 moved Slack threads).
+- **Learned:** A real company has no such labels, so using them would raise our scores dishonestly. Metadata is chosen by name, never copied wholesale, and a document's location is only the folder it is in.
+
+### 20. Slack dates cannot be trusted
+- 127,457 Slack threads (45%) are dated after 2030, up to 2513, and often disagree with dates in their own text. Filtering or preferring recent Slack threads by date would act on noise. Other sources are mostly plausible.
+
+### 21. "No word was lost" does not mean "parsed correctly"
+- A check over all 511,958 documents compares words before and after parsing, and finds almost nothing lost. It cannot see a message credited to the wrong person. For that, 25 unseen documents per source were read by hand-off agents: no wrong authors, and wrong splits in 0 to 3 of 25.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget

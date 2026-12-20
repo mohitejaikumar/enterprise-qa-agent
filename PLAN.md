@@ -1,7 +1,7 @@
 # Plan
 
-**Current phase:** 0 is done; 1, ingestion, is next
-**Next gate:** B, chunking. Before it: parsers for the nine sources
+**Current phase:** 1, ingestion
+**Next gate:** B, chunking
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
@@ -18,7 +18,7 @@
 - [x] Five interview questions, `README.md`, `RESUME.md`
 
 ## Phase 1: Ingestion
-- [ ] Parsers for the nine sources, with metadata from the original JSON
+- [x] Parsers for the nine sources, with metadata from the original JSON
 - [ ] **Gate B:** chunking, including "no chunking" as an option
 - [ ] **Gate C:** embedding model
 - [ ] **Gate D:** vector store
