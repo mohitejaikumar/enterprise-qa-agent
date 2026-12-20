@@ -20,6 +20,7 @@
 ## Phase 1: Ingestion
 - [x] Parsers for the nine sources, with metadata from the original JSON
 - [ ] **Gate B:** chunking, including "no chunking" as an option
+  - Paused on 2026-12-21 while embedding. Resume with `scripts/run_chunking_experiment.sh` (about 4 to 5 hours, $0, laptop on its charger), then present the gate
 - [ ] **Gate C:** embedding model
 - [ ] **Gate D:** vector store
 
