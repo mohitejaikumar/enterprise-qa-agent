@@ -69,7 +69,7 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 - 127,457 Slack threads (45%) are dated after 2030, up to 2513, and often disagree with dates in their own text. Filtering or preferring recent Slack threads by date would act on noise. Other sources are mostly plausible.
 
 ### 21. "No word was lost" does not mean "parsed correctly"
-- A check over all 511,958 documents compares words before and after parsing, and finds almost nothing lost. It cannot see a message credited to the wrong person. For that, 25 unseen documents per source were read by hand-off agents: no wrong authors, and wrong splits in 0 to 3 of 25.
+- A check over all 511,958 documents compares words before and after parsing, and finds almost nothing lost. It cannot see a message credited to the wrong person. For that, 25 unseen documents per source were read, in shortened form, by subagents: no wrong authors, and wrong splits in 0 to 3 of 25.
 
 ## Cost and working method
 
