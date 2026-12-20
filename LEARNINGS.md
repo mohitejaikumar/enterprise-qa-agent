@@ -1,0 +1,84 @@
+# Learnings, challenges and trade-offs
+
+What surprised us, what went wrong, and what we gave up for what. Decisions with their options are in `DECISIONS.md`, numbers in `EVALS.md`.
+
+## Judging answers
+
+### 1. 98% agreement with a human hid a judge that missed a third of wrong citations
+- **What happened:** The cheap judge agreed with the owner on 50 of 51 citations. Only one of those citations was wrong, so a judge that always says "fine" would score the same. On 46 errors that we planted, it caught 29 (63%).
+- **Learned:** Agreement says little when almost every label is the same. Test a judge on cases that are known to be wrong, with untouched ones mixed in so that rejecting everything does not pass.
+- **See:** E2, E3.
+
+### 2. The judge saw the error and still gave the wrong verdict
+- **What happened:** It wrote "the document says `resume_token`, not `session_id`" and answered "partial", which our metric counts as good. The prompt never said that a different name is a contradiction.
+- **Learned:** Read the judge's reasons, not only its verdicts. Saying this in the prompt raised it to 94% on fresh errors for $0.06; a judge costing 10 to 26 times more was not needed.
+- **See:** E3, E4.
+
+### 3. A test set stops being a test once you have read its failures
+- **What happened:** The new prompt scored 91% on the errors that we had used to write it. We did not count that, and wrote 50 new errors from other questions with the pass mark fixed beforehand.
+- **Learned:** Prompts overfit like models do. They need the same split between development and test.
+
+### 4. Popular evaluation frameworks can raise scores silently
+- **What happened:** In their source code, RAGAS divides by the verdicts that came back, so a skipped claim raises the score. DeepEval passes "borderline" claims by default.
+- **Learned:** Read how a metric is computed before quoting it. In our judge a failed call is an error, never a score.
+- **See:** D15.
+
+### 5. Cheap judges have a direction to their mistakes
+- **What happened:** On sentences where the three judges disagree, the cheap one usually calls a supported sentence unsupported, even where the document has the same words.
+- **Learned:** Its faithfulness score reads somewhat low. Comparisons between our own configurations still work as long as the judge stays the same. This is not fixed.
+- **See:** E2.
+
+### 6. A metric's practical ceiling can be below 1
+- **What happened:** For context recall we also scored the gold documents themselves and got 0.90, and shuffled documents, which got 0.00.
+- **Learned:** Run a best case and a worst case first. Without them, 0.56 for BM25 looks worse than it is. (Parked until Gate B, not yet in `EVALS.md`.)
+
+### 7. The gold data is not perfect either
+- **What happened:** The benchmark's questions and labels were written by language models. 159 dev facts are rules such as "the answer must not say ...", which an empty answer also satisfies.
+- **Learned:** Look at gold labels before trusting a score built on them. Context recall leaves out facts that only forbid something.
+
+## Data and retrieval
+
+### 8. The easy download had lost the metadata
+- The Hugging Face export has only title and content. Authors, dates and channels are in the repo's original JSON files, and we need them for filters and citations (D10).
+
+### 9. Reproduce a published number before trying to beat it
+- Our BM25 gives 68.4% document recall@10, the same as the paper, and all eight question types match to one decimal. Without that, a later gain could have been a bug in our harness (E1).
+
+### 10. A reranker cannot rescue what search never found
+- The right documents are in BM25's top 50 only 78.7% of the time, so a perfect reranker on top of it stops there. Questions worded differently from the documents do worst: 42.7% at k=10. That is the case for adding semantic search (E1).
+
+### 11. Check the cause of a failure, do not guess it
+- We first explained one miss as "hidden behind similar calls". The results showed CRM records of other customers above it. The explanation sounded right and was wrong.
+
+### 12. Small data bugs hide in real text
+- Four document ids are each shared by two different documents, and one question needs both. Some answers contain Unicode line separators, which Python's `splitlines()` treats as line ends, so reading saved answers broke until we split on `\n` only.
+
+## Cost and working method
+
+### 13. Measure tokens on a small pilot before planning a budget
+- An early estimate put judging at about $21 against a $15 cap. Twenty pilot questions gave real token counts and a plan of $10.24.
+
+### 14. Batch is half price, but has no promise of finishing
+- One batch expired after 24 hours with 102 of 315 calls undone. Because every verdict is cached, only those were paid for again. Use live calls when someone is waiting.
+
+### 15. Reruns are what break an estimate
+- Context recall cost $1.09 instead of about $0.50, because it was run again after a prompt change. Estimate the reruns too.
+
+### 16. Make the human's job small
+- The first labelling file had over 50,000 words. A page that shows only the relevant parts brought it to about 18,700, and 30 answers were actually labelled.
+
+## Trade-offs
+
+| We chose | Over | Gained | Gave up |
+| --- | --- | --- | --- |
+| Our own judge (D15) | RAGAS, DeepEval, TruLens | A score per citation, half-price batch, visible errors | Time, and we own the bugs |
+| Anthropic answers, OpenAI judges (D6) | One provider | Less risk of a judge favouring its own family | Two keys and two budgets |
+| A 50K subset for experiments (D2) | All 512K documents each time | Cheap, fast comparisons | Scores that are too optimistic; the winner is re-run on everything |
+| 300 dev / 200 test (D4) | More dev questions | An honest final number | Wider error bars on both |
+| 30 hand labels (D11) | 100 or more | Feasible for one person | Cannot separate judges that are 1 or 2 answers apart |
+| "Partial" support counts in citation precision | Only full support counts | Accepts sentences that need several sources | Depends on the judge telling "partial" from "contradicts" (learning 2) |
+
+## Known limits
+- Planted errors were written and checked by Claude, so they are its idea of realistic errors. The answers are also Claude's.
+- The hand labels come from one person.
+- The judges run at low reasoning effort, while the paper used GPT-5.4 at medium.

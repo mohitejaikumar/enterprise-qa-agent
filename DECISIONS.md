@@ -66,8 +66,18 @@ Gates A-G are open until eval numbers exist.
 - **Choice:** Our own judge. Benchmark prompts for correctness and completeness, our own for faithfulness and citations.
 - **Consequences:** We own its bugs, so it needs tests. A failed judge call is reported as an error, never counted as a score. The judge model is still open: the owner's 30 labels (D11) decide it.
 
+## D16. Which judge models were compared (2026-12-18, written down 2026-12-20)
+- **How it was decided:** Picked by the coding agent from OpenAI's price list while planning the budget, and not put to the owner as a gate at the time.
+- **Choice:** One model per price level, all from OpenAI because of D6. Prices are per million tokens, input / output.
+  - `gpt-5.4` ($2.50 / $15): the judge that the benchmark's paper used, so it is the reference. The paper ran it at medium effort, we ran it at low.
+  - `gpt-6-luna` ($0.10 / $0.50): the cheapest on the list. The only one of the three that fits about ten dev runs under the $15 cap.
+  - `gpt-6.1-terra` ($1 / $5): in between, in case the cheapest failed and the reference was too expensive.
+- **Not compared:** `gpt-6.2-sol` ($2 / $10), `gpt-5.4-mini` ($0.75 / $4.50), the Astra models ($8 and up), open models, and non-OpenAI judges. No quality test was run to rule them out.
+- **Consequences:** We can say that a chosen judge is good enough for our checks (E2 to E4), not that it is the best one available.
+
 ## Open
-- Judge model, decided by the 30 labels.
+- Judge model: evidence is in E2 to E4, waiting on the owner.
+- If GPT-5.4 scores the baseline and final runs (D9): low effort, or medium as in the paper.
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
 ## Facts checked
