@@ -172,3 +172,21 @@ Faithfulness reads low: luna is too strict there (E2). Citation precision counts
 - `qst_0225` (semantic): every owner and date is right, but we added that the source does not confirm the questionnaires are overdue. Judged incorrect, which is harsh.
 
 **For Phase 3:** the 357 sentences that mention a "block" are judged faithful 78% of the time, the others 92%. Readers cannot see blocks, so the prompt should stop the model from talking about them.
+
+### E6. Baseline on the test questions (2026-12-20, `4abb5a5`)
+
+- **Config:** same as E5 on the 200 test questions. Phase-end run; no choice depends on it. Only totals were looked at, so no failure examples are listed here.
+- **Cost:** answers $0.32, luna $0.43 live. GPT-5.4 scores correctness and completeness by batch; pending. **Answer latency:** P50 2.7 s, P95 7.0 s.
+- **Takeaway:** Test agrees with dev within the error bars, so the dev numbers can be trusted so far.
+
+| Metric, judged by gpt-6-luna | Dev | Test | 95% interval on test |
+| --- | ---: | ---: | --- |
+| Correctness | 0.587 | 0.580 | 0.510 to 0.650 |
+| Completeness | 0.564 | 0.570 | 0.511 to 0.630 |
+| Faithfulness | 0.894 | 0.889 | 0.863 to 0.913 |
+| Citation precision | 0.981 | 0.961 | 0.946 to 0.977 |
+| Citation recall | 0.773 | 0.776 | 0.745 to 0.808 |
+| Document recall@5 | 0.602 | 0.634 | 0.571 to 0.695 |
+| Document recall@10 | 0.664 | 0.714 | 0.653 to 0.772 |
+
+By what search found (188 questions): all gold documents 101 of 108 correct (94%), some 5 of 24 (21%), none 1 of 56 (2%). All 8 unanswerable questions were handled correctly.

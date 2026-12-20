@@ -14,7 +14,8 @@
 - [x] 20-question pilot to replace the token assumptions in the budget
 - [x] **Gate A:** our own judge (D15), run on gpt-6-luna (D17)
 - [x] BM25 top-5 baseline with answers, logged in `EVALS.md` (E5)
-- [ ] Baseline on the 200 test questions, five interview questions, `README.md`, `RESUME.md`
+- [ ] Baseline on the 200 test questions (E6; GPT-5.4 scores pending), then close the phase
+- [x] Five interview questions, `README.md`, `RESUME.md`
 
 ## Phase 1: Ingestion
 - [ ] Parsers for the nine sources, with metadata from the original JSON
