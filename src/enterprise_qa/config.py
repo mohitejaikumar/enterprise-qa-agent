@@ -29,6 +29,14 @@ class Paths(BaseModel):
     def questions(self) -> Path:
         return self.raw / "questions.parquet"
 
+    @property
+    def archive(self) -> Path:
+        return self.raw / "repo-1c78f18.tar.gz"
+
+    @property
+    def originals(self) -> Path:
+        return self.raw / "originals.parquet"
+
 
 class Spend(BaseModel):
     ledger: Path
