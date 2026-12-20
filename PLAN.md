@@ -1,7 +1,7 @@
 # Plan
 
 **Current phase:** 0, data, baseline and eval harness
-**Next gate:** A, second half: which judge model. Waiting on the owner's 30 labels
+**Next gate:** A, second half: which judge model. Labels done (E2); luna misses 37% of planted citation errors (E3), so the citation prompt comes first
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
