@@ -1,5 +1,6 @@
 # ruff: noqa: E501
-"""Prompts for the judge. Change PROMPT_VERSION with any edit, so old verdicts are not reused.
+"""Prompts for the judge. The cache key holds the whole prompt, so an edit here makes only the
+verdicts of that prompt out of date. Raise PROMPT_VERSION to discard every verdict.
 
 CORRECTNESS is copied word for word from EnterpriseRAG-Bench, and FACT is copied except for its
 last paragraph, which asked for a bare yes or no and now asks for a reason first.
@@ -120,9 +121,9 @@ The input is a JSON object with the question, the cited documents, the sentences
 Answers may call the documents "blocks", "sources" or "context", and may number them. You see the documents in a different order, so ignore such numbers and judge what is said about the content.
 
 Each entry of "pairs" names one sentence and one document. Judge it on that document alone, as if the other documents did not exist:
-- "contradicts": something in the document conflicts with the sentence, even if other parts of the sentence are supported.
-- "full": the document supports every checkable statement in the sentence. Names, numbers, dates and conditions must match.
-- "partial": the document supports at least one checkable statement in the sentence, but not all of them.
+- "contradicts": the document gives a different version of any detail in the sentence, such as another name, role, number, date, condition or a negation for the same thing. One wrong detail is enough, even if everything else in the sentence is supported. If your reason is of the form "the document says X, not Y", the verdict is "contradicts", never "partial".
+- "full": the document supports every checkable statement in the sentence. Names, numbers, dates and conditions must match. Different wording with the same meaning is fine.
+- "partial": the document supports at least one checkable statement in the sentence and is silent on the rest. Silent means that it gives no other version of them.
 - "none": the document supports no checkable statement in the sentence. Being about the same topic is not support.
 
 Each entry of "groups" names one sentence and all the documents it cites. Judge those documents together:
