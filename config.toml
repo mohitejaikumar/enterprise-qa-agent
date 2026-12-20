@@ -31,7 +31,7 @@ top_k = 5
 max_output_tokens = 4000
 
 [judging]
-candidates = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.4"]   # compared on the 30 labels, winner still open
+candidates = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.4"]   # dev runs use gpt-6-luna (D17)
 
 # Dollars per million tokens without batching, checked 2026-12-18. Batch costs half.
 [prices."claude-haiku-5-5"]   # prompts up to 100K tokens only

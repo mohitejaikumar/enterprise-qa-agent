@@ -64,7 +64,7 @@ Gates A-G are open until eval numbers exist.
 - **Options:** Our own judge reusing the benchmark's published prompts; RAGAS; DeepEval; TruLens.
 - **Evidence:** Source code review. RAGAS divides by the verdicts returned, so a skipped claim raises the score. DeepEval passes "borderline" claims by default. None of the three scores each citation separately, and we found no OpenAI Batch support in them.
 - **Choice:** Our own judge. Benchmark prompts for correctness and completeness, our own for faithfulness and citations.
-- **Consequences:** We own its bugs, so it needs tests. A failed judge call is reported as an error, never counted as a score. The judge model is still open: the owner's 30 labels (D11) decide it.
+- **Consequences:** We own its bugs, so it needs tests. A failed judge call is reported as an error, never counted as a score. The judge model was chosen later, in D17.
 
 ## D16. Which judge models were compared (2026-12-18, written down 2026-12-20)
 - **How it was decided:** Picked by the coding agent from OpenAI's price list while planning the budget, and not put to the owner as a gate at the time.
@@ -75,8 +75,22 @@ Gates A-G are open until eval numbers exist.
 - **Not compared:** `gpt-6.2-sol` ($2 / $10), `gpt-5.4-mini` ($0.75 / $4.50), the Astra models ($8 and up), open models, and non-OpenAI judges. No quality test was run to rule them out.
 - **Consequences:** We can say that a chosen judge is good enough for our checks (E2 to E4), not that it is the best one available.
 
+## D17. Gate A: gpt-6-luna judges the development runs (2026-12-20)
+- **Question:** Which model scores the roughly ten dev runs that every later gate will rely on?
+- **Options and evidence:** Cost is for 300 answers by batch; live costs double.
+
+  | | gpt-6-luna | gpt-6.1-terra | gpt-5.4 |
+  | --- | --- | --- | --- |
+  | Cost | $0.34 | $3.43 | $8.97 |
+  | Correctness, agrees with the owner (E2) | 27/30 | 26/30 | 28/30 |
+  | Planted citation errors caught, old prompt (E3) | 29/46 | 41/46 | 44/46 |
+  | Planted citation errors caught, clearer prompt, fresh set (E4) | 47/50 | not run | not run |
+
+- **Choice:** gpt-6-luna with the clearer citation prompt, for all dev runs and all metrics. GPT-5.4 also scores correctness and completeness on the baseline and final test runs (D9).
+- **Why:** It is level with the others on correctness, it passed the citation test that was fixed beforehand, and it is the only one that fits the budget.
+- **Consequences:** Faithfulness reads somewhat low, because luna is too strict there, and it must be reported with that note. If the judge or a prompt changes, earlier runs have to be judged again before comparing.
+
 ## Open
-- Judge model: evidence is in E2 to E4, waiting on the owner.
 - If GPT-5.4 scores the baseline and final runs (D9): low effort, or medium as in the paper.
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
