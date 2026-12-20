@@ -26,7 +26,6 @@ from tqdm import tqdm
 from enterprise_qa.config import load_config
 from enterprise_qa.originals import Original, iter_originals
 from enterprise_qa.parsing.base import (
-    Block,
     ParsedDocument,
     Parser,
     as_text,
@@ -57,17 +56,15 @@ def parse(original: Original) -> ParsedDocument:
 def merge(parts: list[ParsedDocument]) -> ParsedDocument:
     """Join documents that share an id, as `data.iter_documents` does. Metadata is the first's.
 
-    Each part's title goes into the headings of its blocks, so a reader can tell them apart.
+    Each part's title becomes the outermost heading of its blocks, to tell the parts apart.
     """
     if len(parts) == 1:
         return parts[0]
-    blocks: list[Block] = []
-    for part in parts:
-        blocks.append(Block(kind="section", text=part.title))
-        blocks += [
-            b.model_copy(update={"headings": (part.title, *b.headings)}) if b.headings else b
-            for b in part.blocks
-        ]
+    blocks = [
+        block.model_copy(update={"headings": (part.title, *block.headings)})
+        for part in parts
+        for block in part.blocks
+    ]
     title = " / ".join(p.title for p in parts)
     return parts[0].model_copy(update={"title": title, "blocks": tuple(blocks)})
 
@@ -166,6 +163,25 @@ def build(out: Path) -> int:
     return count
 
 
+def iter_parsed(
+    doc_ids: set[str] | None = None, batch_size: int = 2_000
+) -> Iterator[ParsedDocument]:
+    """Stream what `build` wrote, ordered by doc_id, for all documents or only the given ones."""
+    connection = duckdb.connect()
+    where = ""
+    if doc_ids is not None:
+        connection.execute("create temp table wanted (doc_id varchar)")
+        connection.execute("insert into wanted select unnest(?)", [sorted(doc_ids)])
+        where = "where doc_id in (select doc_id from wanted)"
+    cursor = connection.execute(
+        f"select parsed from read_parquet(?) {where} order by doc_id",
+        [str(load_config().paths.parsed)],
+    )
+    while rows := cursor.fetchmany(batch_size):
+        for (parsed,) in rows:
+            yield ParsedDocument.model_validate_json(parsed)
+
+
 def main() -> None:
     cli = argparse.ArgumentParser(description="parse the corpus into blocks and metadata")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -188,7 +204,7 @@ def main() -> None:
         for block in doc.blocks:
             print(f"\n--- {block.kind} {' > '.join(block.headings)}\n{block.render()}")
     else:
-        out = load_config().paths.cache / "parsed" / "documents.parquet"
+        out = load_config().paths.parsed
         if out.exists() and not args.force:
             print(f"{out} exists, skipping")
             return

@@ -37,6 +37,10 @@ class Paths(BaseModel):
     def originals(self) -> Path:
         return self.raw / "originals.parquet"
 
+    @property
+    def parsed(self) -> Path:
+        return self.cache / "parsed" / "documents.parquet"
+
 
 class Spend(BaseModel):
     ledger: Path

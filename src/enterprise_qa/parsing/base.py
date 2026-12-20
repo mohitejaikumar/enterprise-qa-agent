@@ -16,7 +16,7 @@ Rules for every parser:
 import json
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -38,11 +38,28 @@ class Block(BaseModel):
     at: str | None = None  # as written, because many are only "19:25 UTC"
 
     def render(self) -> str:
-        """The block as a reader sees it, with its innermost heading, author and time."""
-        lines = [self.headings[-1]] if self.headings else []
+        """The block as a reader sees it, with author and time but without headings."""
         who = " ".join(p for p in (self.author, f"({self.at})" if self.at else None) if p)
-        lines.append(f"{who}: {self.text}" if who else self.text)
-        return "\n".join(lines)
+        return f"{who}: {self.text}" if who else self.text
+
+
+def render_blocks(blocks: Iterable[Block]) -> str:
+    """Blocks as one text. A heading is printed once, where its section opens.
+
+    The first block gets its full heading path, so a chunk cut from the middle of a page still
+    says where it belongs: "Rollback", then "Step 2", then the text.
+    """
+    parts: list[str] = []
+    open_headings: tuple[str, ...] = ()
+    for block in blocks:
+        shared = 0
+        for ours, theirs in zip(open_headings, block.headings, strict=False):
+            if ours != theirs:
+                break
+            shared += 1
+        parts.append("\n".join([*block.headings[shared:], block.render()]))
+        open_headings = block.headings
+    return "\n\n".join(parts)
 
 
 class ParsedDocument(BaseModel):
@@ -53,7 +70,6 @@ class ParsedDocument(BaseModel):
     title: str
     path: str  # relative to generated_data/sources; stands in for a URL
     blocks: tuple[Block, ...]
-    container: str | None = None  # channel, mailbox, project, repo, space or folder
     author: str | None = None
     people: tuple[str, ...] = ()  # everyone named in metadata, author first, no repeats
     created_at: datetime | None = None
@@ -63,8 +79,17 @@ class ParsedDocument(BaseModel):
     fields: dict[str, str] = {}  # other metadata worth filtering on or showing, by name
 
     @property
+    def container(self) -> str | None:
+        """The folder the document is in: a Slack channel, mailbox, repo, space or Drive folder.
+
+        Records also name their channel or space, but for documents misfiled on purpose that is
+        the old place, so comparing the two would reveal which ones were moved.
+        """
+        return "/".join(self.path.split("/")[1:-1]) or None
+
+    @property
     def text(self) -> str:
-        return "\n\n".join(block.render() for block in self.blocks)
+        return render_blocks(self.blocks)
 
 
 Parser = Callable[[Record, str], ParsedDocument]  # (record, path)
@@ -85,7 +110,8 @@ def fix_newlines(text: str) -> str:
     if "\\n" not in text:
         return text
     if "\n" not in text:
-        return text.replace("\\r\\n", "\n").replace("\\n", "\n")
+        # The whole text was escaped twice, so its quotes are broken in the same way.
+        return text.replace("\\r\\n", "\n").replace("\\n", "\n").replace('\\"', '"')
     text = re.sub(r"(?:\\r)?\\n(?:\\r)?\\n", "\n\n", text)
     return re.sub(r"\\n(?=\s*(?:[-*•] |\d+[.)] |#{1,6} ))", "\n", text)
 
