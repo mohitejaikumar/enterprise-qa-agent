@@ -9,7 +9,7 @@ import statistics
 from collections import Counter, defaultdict
 
 from enterprise_qa.originals import iter_originals
-from enterprise_qa.parsing.base import as_text, content_fields, words
+from enterprise_qa.parsing.base import as_text, content_fields, render_blocks, words
 from enterprise_qa.parsing.run import parse, sampled
 
 DATES = ("_at", "_ts", "last_updated", "last_modified")
@@ -28,7 +28,8 @@ def main() -> None:
         record, doc = json.loads(original.raw), parse(original)
         totals[doc.source] += 1
         sizes[doc.source] += [len(b.text) / 4 for b in doc.blocks]
-        kept = words(doc.model_dump_json() + " " + doc.text)
+        metadata = as_text(doc.model_dump(mode="json", exclude={"blocks", "extra_blocks"}))
+        kept = words("\n".join([metadata, doc.text, render_blocks(doc.extra_blocks)]))
         for name, value in record.items():
             if name in BENCHMARK_KEYS or name in content_fields(record):
                 continue

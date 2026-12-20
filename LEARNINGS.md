@@ -71,6 +71,11 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 21. "No word was lost" does not mean "parsed correctly"
 - A check over all 511,958 documents compares words before and after parsing, and finds almost nothing lost. It cannot see a message credited to the wrong person. For that, 25 unseen documents per source were read, in shortened form, by subagents: no wrong authors, and wrong splits in 0 to 3 of 25.
 
+### 22. "Lossless" depends on what you compare with
+- **What happened:** Against the text the benchmark searches, parsing loses almost nothing. Against the full original records it dropped whole fields: one call's SOC2 checklist task, with its owner and due date, is nowhere in the searchable text. The owner's question "is this lossy?" found it, not our check.
+- **Why the benchmark leaves such fields out:** A language model picked the content fields of each document on its own, told to keep them few when in doubt (`src/utils/field_labeling.py` in their repo). So the same field is text in one call and missing in the next.
+- **Learned:** Say what a loss check compares. The fields are now kept, apart from the searchable text.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget

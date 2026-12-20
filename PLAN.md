@@ -25,6 +25,7 @@
 
 ## Phase 2: Retrieval
 - [ ] Keyword, semantic, hybrid, hybrid + reranker; query rewriting if time allows
+- [ ] `extra_blocks` (action items, commits) in searchable text, as their own row
 - [ ] Metadata in searchable text, filters, and recency for conflicting documents
 - [ ] **Gate E:** retrieval stack. Winner re-run on the full corpus
 

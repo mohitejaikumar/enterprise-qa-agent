@@ -33,6 +33,7 @@ from enterprise_qa.parsing.base import (
     missing_words,
     words,
 )
+from enterprise_qa.parsing.extras import extra_blocks
 
 MODULES = {
     "slack": "chat", "gmail": "chat", "fireflies": "chat",
@@ -50,7 +51,9 @@ def parser_for(source: str) -> Parser:
 
 
 def parse(original: Original) -> ParsedDocument:
-    return parser_for(original.source)(json.loads(original.raw), original.path)
+    record = json.loads(original.raw)
+    parsed = parser_for(original.source)(record, original.path)
+    return parsed.model_copy(update={"extra_blocks": extra_blocks(record, original.source)})
 
 
 def merge(parts: list[ParsedDocument]) -> ParsedDocument:
@@ -66,7 +69,9 @@ def merge(parts: list[ParsedDocument]) -> ParsedDocument:
         for block in part.blocks
     ]
     title = " / ".join(p.title for p in parts)
-    return parts[0].model_copy(update={"title": title, "blocks": tuple(blocks)})
+    extra = tuple(block for part in parts for block in part.extra_blocks)
+    update = {"title": title, "blocks": tuple(blocks), "extra_blocks": extra}
+    return parts[0].model_copy(update=update)
 
 
 @dataclass
@@ -200,9 +205,10 @@ def main() -> None:
             report(pool.imap(measure, chosen, chunksize=500))
     elif args.command == "show":
         doc = merge([parse(o) for o in iter_originals({args.doc_id})])
-        print(doc.model_dump_json(indent=2, exclude={"blocks"}))
-        for block in doc.blocks:
-            print(f"\n--- {block.kind} {' > '.join(block.headings)}\n{block.render()}")
+        print(doc.model_dump_json(indent=2, exclude={"blocks", "extra_blocks"}))
+        for block in (*doc.blocks, *doc.extra_blocks):
+            extra = "not searched: " if block in doc.extra_blocks else ""
+            print(f"\n--- {extra}{block.kind} {' > '.join(block.headings)}\n{block.render()}")
     else:
         out = load_config().paths.parsed
         if out.exists() and not args.force:

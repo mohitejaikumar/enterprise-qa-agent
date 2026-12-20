@@ -70,6 +70,7 @@ class ParsedDocument(BaseModel):
     title: str
     path: str  # relative to generated_data/sources; stands in for a URL
     blocks: tuple[Block, ...]
+    extra_blocks: tuple[Block, ...] = ()  # useful text the benchmark does not search
     author: str | None = None
     people: tuple[str, ...] = ()  # everyone named in metadata, author first, no repeats
     created_at: datetime | None = None
