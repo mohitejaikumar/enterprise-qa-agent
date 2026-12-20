@@ -725,3 +725,17 @@ def test_run_command_end_to_end_then_free_rerun(tmp_path, monkeypatch, capsys):
     assert len(made) == 6
     judge.main([*command, "--split", "test"])
     assert "Failure examples" not in capsys.readouterr().out.split("test split")[1]
+
+
+def test_benchmark_metrics_alone_leave_out_our_refusal_check(cache):
+    ans = answer(("Refunds take 30 days.", ["a"]))
+    calls = judge.build_calls(ans, question(), MODEL, citations=False)
+    assert list(calls) == ["correctness", "fact 1", "fact 2"]
+    outputs = {"correctness": {"reason": "r", "aligned": "yes"}}
+    for name, call in calls.items():
+        output = outputs.get(name, {"reason": "r", "contained": "yes"})
+        cache.put(judge.to_entry(call, response(output), batch=False))
+    j = judge.assemble(ans, question(), MODEL, cache, citations=False)
+    report = judge.format_report(judge.summarise([j]))
+    assert j.errors == {} and "| correctness | 1.000" in report
+    assert "refusals" not in report

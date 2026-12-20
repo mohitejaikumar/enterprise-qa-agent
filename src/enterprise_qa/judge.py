@@ -109,6 +109,7 @@ ABSENCES = ("absence_true", "absence_false")
 # "invalid" is decided in code. "no_claim" marks a citation on a sentence that makes no claim.
 PairVerdict = Literal["full", "partial", "none", "contradicts", "invalid", "no_claim"]
 Outcome = Literal["marker", "declined", "partial", "full", "empty"]
+JUDGED = ("declined", "partial", "full")  # outcomes that come from the judge
 METRICS = {  # metric name to the calls it needs
     "correctness": ("correctness",),
     "completeness": ("fact",),
@@ -318,7 +319,7 @@ def build_calls(
     """Every call this answer needs, by name. An empty answer fails without a call."""
     calls: dict[str, Call] = {}
     text = _unfenced(answer_text(answer))
-    if text and not answer.abstained:
+    if citations and text and not answer.abstained:  # not one of the benchmark's metrics
         data = {"question": question.question, "answer": text}
         prompt = prompts.OUTCOME.format(data=json.dumps(data, ensure_ascii=False))
         calls["outcome"] = request(model, "outcome", prompt)
@@ -933,17 +934,24 @@ def format_report(report: Report) -> str:
             value = f"{row.estimate.mean:.3f}" if row and row.estimate else "n/a"
             cells.append(f"{value} ({row.answers if row else 0})")
         lines.append(f"| {question_type} | {' | '.join(cells)} |")
-    outcomes = (*get_args(Outcome), "unknown")
-    lines += ["", f"| questions | n | {' | '.join(outcomes)} |", "| --- " * 8 + "|"]
-    for name, group in (("answerable", report.answerable), ("unanswerable", report.unanswerable)):
-        counts = " | ".join(str(group.outcomes.get(o, 0)) for o in outcomes)
-        lines.append(f"| {name} | {group.n} | {counts} |")
-    a, u = report.answerable, report.unanswerable
+    if any(o in g.outcomes for g in (report.answerable, report.unanswerable) for o in JUDGED):
+        outcomes = (*get_args(Outcome), "unknown")
+        lines += ["", f"| questions | n | {' | '.join(outcomes)} |", "| --- " * 8 + "|"]
+        for name, group in (
+            ("answerable", report.answerable),
+            ("unanswerable", report.unanswerable),
+        ):
+            counts = " | ".join(str(group.outcomes.get(o, 0)) for o in outcomes)
+            lines.append(f"| {name} | {group.n} | {counts} |")
+        a, u = report.answerable, report.unanswerable
+        lines += [
+            "",
+            f"False refusals: {a.refused} of {a.n} answerable questions, {a.refused_with_gold} of "
+            "them with every gold document in the context.",
+            f"Wrong answers to unanswerable questions: {u.incorrect} of {u.n}.",
+        ]
     lines += [
         "",
-        f"False refusals: {a.refused} of {a.n} answerable questions, {a.refused_with_gold} of them "
-        "with every gold document in the context.",
-        f"Wrong answers to unanswerable questions: {u.incorrect} of {u.n}.",
         f"Failed or missing calls: {sum(report.failed_calls.values())}",
         *(f"- {count} x {message}" for message, count in report.failed_calls.items()),
     ]
