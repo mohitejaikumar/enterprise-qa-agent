@@ -95,6 +95,14 @@ Gates A-G are open until eval numbers exist.
 - **Choice:** Low. It is what was checked against the owner's labels (E2), and it costs less.
 - **Consequences:** Our correctness is not measured exactly as in the paper. The answers come from another model anyway (D8).
 
+## D19. One rule-based parser per source (2026-12-20)
+- **Question:** How do we turn nine kinds of records into text with authors, dates and headings?
+- **How it was decided:** The coding agent built it before presenting it as a gate, then showed the options. The owner approved it afterwards.
+- **Options:** No parsing (title + content as one text); one generic parser for all; rules written per source; an LLM that parses each document (about $185 by batch with Claude Haiku 5.5, over the $25 cap).
+- **Evidence:** 0 of 511,962 records failed. Words lost against the searchable text: 0.85% in Gmail (mostly From/Date/Sent labels), under 0.1% elsewhere. Fresh readers checked about 25 documents per source: 0 to 3 were split wrongly, and no author was wrong.
+- **Choice:** Rules per source.
+- **Consequences:** Free and repeatable, and a citation can point at one message or comment. A new source needs a new parser, and a record with an unknown shape falls back to fewer, larger blocks.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
