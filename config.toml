@@ -24,6 +24,10 @@ hidden_evidence = 40
 url = "http://localhost:9200"
 index = "erb-title-content"
 
+[chunking]
+model = "BAAI/bge-small-en-v1.5"   # only for comparing chunkings; Gate C picks the real model
+query_prefix = "Represent this sentence for searching relevant passages: "
+
 [answering]
 model = "claude-haiku-5-5"
 effort = "low"

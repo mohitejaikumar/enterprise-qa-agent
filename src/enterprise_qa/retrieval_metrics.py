@@ -171,7 +171,7 @@ def evaluate(
                 by_source.setdefault(source, []).append(scores[q.question_id])
 
     def group(rows: list[Scores]) -> Group:
-        return Group(n=len(rows), metrics=_estimate(rows, resamples, seed))
+        return Group(n=len(rows), metrics=bootstrap_means(rows, resamples, seed))
 
     retrievals = [run[q.question_id] for q in questions]
     latencies = [r.latency_ms for r in retrievals if r.latency_ms is not None]
@@ -208,7 +208,7 @@ def compare(
     a, b = score_questions(questions, run_a, ks), score_questions(questions, run_b, ks)
     rows = [{name: a[qid][name] - b[qid][name] for name in a[qid]} for qid in a]
     metrics = {}
-    for name, estimate in _estimate(rows, resamples, seed).items():
+    for name, estimate in bootstrap_means(rows, resamples, seed).items():
         improved = sum(row[name] > TIE_TOLERANCE for row in rows)
         worsened = sum(row[name] < -TIE_TOLERANCE for row in rows)
         metrics[name] = Difference(
@@ -280,7 +280,7 @@ def _discount(rank: int) -> float:
     return 1 / math.log2(rank + 1)
 
 
-def _estimate(rows: Sequence[Scores], resamples: int, seed: int) -> dict[str, Estimate]:
+def bootstrap_means(rows: Sequence[Scores], resamples: int, seed: int) -> dict[str, Estimate]:
     """Bootstrap the mean of every metric, using the same resampled questions for all of them."""
     if resamples < 1:
         raise ValueError("resamples must be at least 1")

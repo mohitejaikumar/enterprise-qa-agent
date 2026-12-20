@@ -63,6 +63,11 @@ class Bm25(BaseModel):
     index: str
 
 
+class Chunking(BaseModel):
+    model: str
+    query_prefix: str
+
+
 class Answering(BaseModel):
     model: str
     effort: str
@@ -92,6 +97,7 @@ class Config(BaseModel):
     spend: Spend
     split: Split
     bm25: Bm25
+    chunking: Chunking
     answering: Answering
     judging: Judging
     prices: dict[str, Price]
