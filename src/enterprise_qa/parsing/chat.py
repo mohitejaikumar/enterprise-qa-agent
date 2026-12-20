@@ -644,6 +644,7 @@ def parse_fireflies(record: Record, path: str) -> ParsedDocument:
         created_at=parse_time(record.get("recorded_at")),
         fields=pick(
             record,
+            "customer_company",
             "meeting_id",
             "call_type",
             "duration_minutes",

@@ -290,3 +290,9 @@ def test_fireflies_without_times_or_with_broken_breaks() -> None:
 def test_no_words_are_lost() -> None:
     thread = record({"messages": "intro\nana: one\n owen: two\nx: y"}, participants=["ana", "owen"])
     assert not missing_words(thread, parse_slack(thread, "slack/x/1.json"))
+
+
+def test_fireflies_keeps_the_customer() -> None:
+    fields = record({"transcript": "Maya: hello"}, customer_company="VelaBio")
+    parsed = parse_fireflies(fields, "fireflies/sales-calls/1.json")
+    assert parsed.fields["customer_company"] == "VelaBio"
