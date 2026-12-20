@@ -176,7 +176,7 @@ Faithfulness reads low: luna is too strict there (E2). Citation precision counts
 ### E6. Baseline on the test questions (2026-12-20, `4abb5a5`)
 
 - **Config:** same as E5 on the 200 test questions. Phase-end run; no choice depends on it. Only totals were looked at, so no failure examples are listed here.
-- **Cost:** answers $0.32, luna $0.43 live. GPT-5.4 scores correctness and completeness by batch; pending. **Answer latency:** P50 2.7 s, P95 7.0 s.
+- **Cost:** answers $0.32, luna $0.43 live. GPT-5.4 (effort low) on correctness and completeness $1.74 by batch. **Answer latency:** P50 2.7 s, P95 7.0 s.
 - **Takeaway:** Test agrees with dev within the error bars, so the dev numbers can be trusted so far.
 
 | Metric, judged by gpt-6-luna | Dev | Test | 95% interval on test |
@@ -190,3 +190,10 @@ Faithfulness reads low: luna is too strict there (E2). Citation precision counts
 | Document recall@10 | 0.664 | 0.714 | 0.653 to 0.772 |
 
 By what search found (188 questions): all gold documents 101 of 108 correct (94%), some 5 of 24 (21%), none 1 of 56 (2%). All 8 unanswerable questions were handled correctly.
+
+**Second judge.** GPT-5.4 and luna give the same correctness verdict on 191 of 200 answers (96%), and the same verdict on 846 of 904 answer facts (94%). Luna is slightly stricter on facts.
+
+| Test questions | gpt-6-luna | gpt-5.4 | 95% interval, gpt-5.4 |
+| --- | ---: | ---: | --- |
+| Correctness | 0.580 | 0.575 | 0.510 to 0.645 |
+| Completeness | 0.570 | 0.591 | 0.534 to 0.652 |

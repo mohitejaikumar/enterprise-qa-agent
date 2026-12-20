@@ -44,6 +44,8 @@ Baseline: BM25 top 5, whole documents, prompt-only citations. Choices are made o
 | BM25 search | 18 ms | 29 ms | 61 ms |
 | Answer generation (300 dev questions) | 3.4 s | 7.8 s | - |
 
+A second judge, GPT-5.4, scores the same test answers 0.575 on correctness and 0.591 on completeness, and agrees with gpt-6-luna on 191 of 200 answers.
+
 BM25 document recall@10 over all 470 labelled questions is 68.4%, the same as the paper reports.
 
 ## What we learned so far

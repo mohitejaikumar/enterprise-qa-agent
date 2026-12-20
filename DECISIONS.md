@@ -90,8 +90,12 @@ Gates A-G are open until eval numbers exist.
 - **Why:** It is level with the others on correctness, it passed the citation test that was fixed beforehand, and it is the only one that fits the budget.
 - **Consequences:** Faithfulness reads somewhat low, because luna is too strict there, and it must be reported with that note. If the judge or a prompt changes, earlier runs have to be judged again before comparing.
 
+## D18. GPT-5.4 scores the baseline and final runs at low effort (2026-12-20)
+- **Options:** low, or medium as in the paper.
+- **Choice:** Low. It is what was checked against the owner's labels (E2), and it costs less.
+- **Consequences:** Our correctness is not measured exactly as in the paper. The answers come from another model anyway (D8).
+
 ## Open
-- If GPT-5.4 scores the baseline and final runs (D9): low effort, or medium as in the paper.
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
 ## Facts checked
