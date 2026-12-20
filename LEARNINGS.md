@@ -38,33 +38,41 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 
 ## Data and retrieval
 
-### 8. The easy download had lost the metadata
+### 8. Find out which half is broken before improving either
+- **What happened:** The baseline answers 59% of questions correctly. Split by what search found, it is 97% when every needed document was there and 2% when none was.
+- **Learned:** A better prompt or a bigger answering model could gain almost nothing here. The work belongs in search (E5).
+
+### 9. An answer can be cited, faithful and wrong
+- **What happened:** Asked for the mechanism that holds back a release, we named "traffic-lease" and cited a real document that describes it. The right answer was TrafficEscrow, in a document that search missed.
+- **Learned:** Faithfulness and citation precision only compare the answer with what was retrieved. They cannot see a wrong document, so always report them next to correctness (E5).
+
+### 10. The easy download had lost the metadata
 - The Hugging Face export has only title and content. Authors, dates and channels are in the repo's original JSON files, and we need them for filters and citations (D10).
 
-### 9. Reproduce a published number before trying to beat it
+### 11. Reproduce a published number before trying to beat it
 - Our BM25 gives 68.4% document recall@10, the same as the paper, and all eight question types match to one decimal. Without that, a later gain could have been a bug in our harness (E1).
 
-### 10. A reranker cannot rescue what search never found
+### 12. A reranker cannot rescue what search never found
 - The right documents are in BM25's top 50 only 78.7% of the time, so a perfect reranker on top of it stops there. Questions worded differently from the documents do worst: 42.7% at k=10. That is the case for adding semantic search (E1).
 
-### 11. Check the cause of a failure, do not guess it
+### 13. Check the cause of a failure, do not guess it
 - We first explained one miss as "hidden behind similar calls". The results showed CRM records of other customers above it. The explanation sounded right and was wrong.
 
-### 12. Small data bugs hide in real text
+### 14. Small data bugs hide in real text
 - Four document ids are each shared by two different documents, and one question needs both. Some answers contain Unicode line separators, which Python's `splitlines()` treats as line ends, so reading saved answers broke until we split on `\n` only.
 
 ## Cost and working method
 
-### 13. Measure tokens on a small pilot before planning a budget
+### 15. Measure tokens on a small pilot before planning a budget
 - An early estimate put judging at about $21 against a $15 cap. Twenty pilot questions gave real token counts and a plan of $10.24.
 
-### 14. Batch is half price, but has no promise of finishing
+### 16. Batch is half price, but has no promise of finishing
 - One batch expired after 24 hours with 102 of 315 calls undone. Because every verdict is cached, only those were paid for again. Use live calls when someone is waiting.
 
-### 15. Reruns are what break an estimate
+### 17. Reruns are what break an estimate
 - Context recall cost $1.09 instead of about $0.50, because it was run again after a prompt change. Estimate the reruns too.
 
-### 16. Make the human's job small
+### 18. Make the human's job small
 - The first labelling file had over 50,000 words. A page that shows only the relevant parts brought it to about 18,700, and 30 answers were actually labelled.
 
 ## Trade-offs

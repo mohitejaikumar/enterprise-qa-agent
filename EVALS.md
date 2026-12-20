@@ -6,6 +6,12 @@
 | --- | --- | ---: | ---: | ---: |
 | Retrieval | BM25 | 0.602 | 0.664 | 0.590 |
 
+**Answers** (dev split, 300 questions, judged by gpt-6-luna)
+
+| Config | Correctness | Completeness | Faithfulness | Citation precision | Citation recall |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BM25 top 5, whole documents, Claude Haiku 5.5 (E5) | 0.587 | 0.564 | 0.894 | 0.981 | 0.773 |
+
 ## Runs
 
 ### E1. BM25 reproduction (2026-12-18, `7424953`)
@@ -114,3 +120,55 @@ Fresh set by kind: number 14/14, condition 14/14, name 10/12, wrong document 9/1
 - P44 (wrong document): the notes only mention random exemplar order. Verdict: partial.
 
 **Not fixed:** luna's faithfulness verdicts, which are too strict (E2). That prompt was not changed.
+
+### E5. Baseline answers: BM25 top 5 (2026-12-20, judged at `6cd3513`)
+
+- **Config:** top 5 whole documents from BM25 on the full corpus, Claude Haiku 5.5 at effort low, prompt-only citations. Judge: gpt-6-luna with the E4 citation prompt. 300 dev questions, 0 failed calls after one retry.
+- **Cost:** answers $0.52, judging $0.59 live. **Answer latency:** P50 3.4 s, P95 7.8 s.
+- **Takeaway:** Search is the bottleneck, not the answering model. When BM25 finds every gold document the answer is right 97% of the time; when it finds none, 2%.
+
+| Metric | Value | 95% interval |
+| --- | ---: | --- |
+| Correctness | 0.587 | 0.530 to 0.640 |
+| Completeness | 0.564 | 0.511 to 0.611 |
+| Completeness, counting only correct answers | 0.506 | 0.449 to 0.556 |
+| Faithfulness | 0.894 | 0.875 to 0.911 |
+| Citation precision | 0.981 | 0.972 to 0.988 |
+| Citation recall | 0.773 | 0.749 to 0.796 |
+
+Faithfulness reads low: luna is too strict there (E2). Citation precision counts a citation that supports part of its sentence.
+
+**By what search found** (282 questions with gold documents)
+
+| Gold documents in the top 5 | Questions | Correct | Completeness |
+| --- | ---: | ---: | ---: |
+| All | 154 | 150 (97%) | 0.866 |
+| Some | 38 | 9 (24%) | 0.455 |
+| None | 90 | 2 (2%) | 0.047 |
+
+**By question type**
+
+| Question type | n | Correctness | Completeness | Faithfulness | Citation precision | Citation recall |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| basic | 105 | 0.714 | 0.641 | 0.890 | 0.971 | 0.775 |
+| completeness | 12 | 0.250 | 0.377 | 0.953 | 0.981 | 0.856 |
+| conflicting_info | 12 | 0.750 | 0.779 | 0.818 | 0.981 | 0.698 |
+| constrained | 18 | 0.667 | 0.788 | 0.912 | 0.994 | 0.773 |
+| high_level | 6 | 0.500 | 0.361 | 0.917 | 1.000 | 0.829 |
+| info_not_found | 12 | 1.000 | 1.000 | 0.941 | 1.000 | 0.867 |
+| intra_document_reasoning | 24 | 0.875 | 0.786 | 0.889 | 0.987 | 0.847 |
+| miscellaneous | 12 | 0.667 | 0.494 | 0.789 | 1.000 | 0.806 |
+| project_related | 24 | 0.250 | 0.403 | 0.911 | 0.973 | 0.759 |
+| semantic | 75 | 0.360 | 0.335 | 0.859 | 0.987 | 0.726 |
+
+**Saying "I don't know":** all 12 unanswerable questions were handled correctly. 49 of 288 answerable ones were refused, but only one of those had every gold document in the context, so almost all are honest. The dangerous group is smaller: 17 wrong answers given without any warning, 16 of them after search had missed a gold document.
+
+**Failure examples**
+
+- `qst_0180` (semantic): asks for the mechanism that holds back a release until a replayed dry run passes. Gold: TrafficEscrow. We answered "traffic-lease", from a similar document. Cited, supported by its source, and wrong.
+- `qst_0087` (basic): default forecast window. Gold: 5 minutes. We said 60 seconds, from another autoscaling ticket.
+- `qst_0234` (semantic): rollout ramp. Gold: 10% to 100% in doublings, 24 hours each. We gave the ramp of another optimizer, with 10-minute steps.
+- `qst_0176` (semantic): the right announcement was found, but two other blocks give other opening dates, so we refused to choose. Needs dates and recency (Phase 2).
+- `qst_0225` (semantic): every owner and date is right, but we added that the source does not confirm the questionnaires are overdue. Judged incorrect, which is harsh.
+
+**For Phase 3:** the 357 sentences that mention a "block" are judged faithful 78% of the time, the others 92%. Readers cannot see blocks, so the prompt should stop the model from talking about them.

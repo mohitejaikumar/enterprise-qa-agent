@@ -1,7 +1,7 @@
 # Plan
 
 **Current phase:** 0, data, baseline and eval harness
-**Next gate:** B, chunking (Phase 1). Before it: log the BM25 top-5 baseline and finish Phase 0
+**Next gate:** B, chunking (Phase 1). Before it: the test-set run and the rest of Phase 0
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
@@ -13,7 +13,8 @@
 - [x] Retrieval metrics, then BM25 on the full corpus. **Check:** document recall@10 close to the paper's 68.4%
 - [x] 20-question pilot to replace the token assumptions in the budget
 - [x] **Gate A:** our own judge (D15), run on gpt-6-luna (D17)
-- [ ] BM25 top-5 baseline with answers, logged in `EVALS.md`
+- [x] BM25 top-5 baseline with answers, logged in `EVALS.md` (E5)
+- [ ] Baseline on the 200 test questions, five interview questions, `README.md`, `RESUME.md`
 
 ## Phase 1: Ingestion
 - [ ] Parsers for the nine sources, with metadata from the original JSON
