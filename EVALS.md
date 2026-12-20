@@ -88,3 +88,29 @@ The last column covers the 46 of 267 sentences on which the judges disagree. Two
 - P41: "Rafael added", but Jordan said it. Verdict: full, the only error luna did not mention.
 
 **Considered:** counting "partial" as good only when the sentence's citations together support all of it. It would catch 45 of 46 here, but fail 11 of the 50 citations that the owner accepts.
+
+### E4. Luna with a clearer citation prompt (2026-12-20, prompt `5abaddb`, test set `87c3f3c`)
+
+- **Change:** the citation prompt now says that any different name, number, date or condition for the same thing is "contradicts", and that "partial" means the document is silent on the rest.
+- **Config:** gpt-6-luna, effort low. The prompt was written after reading the misses in E3, so the first set no longer counts as a test. `calibration/planted_citations_2.jsonl` is new: 50 planted errors and 13 untouched citations from other questions, written by a Claude subagent that had not seen the prompt or E3. Two blind reviewers checked 70 drafts, and the 7 doubtful ones were dropped before luna ran. Luna ran on it once.
+- **Pass rule, fixed beforehand:** at least 85% of the fresh errors caught, and at least 47 of the owner's 50 "supported" citations accepted.
+- **Cost:** $0.06 live.
+- **Takeaway:** Passed. The weakness was in our prompt, not in the model. The planted errors are Claude's idea of realistic errors, so the rate on real ones can differ.
+
+| Check | Old prompt | New prompt |
+| --- | ---: | ---: |
+| First set, errors caught (used to write the prompt) | 29/46, 63% | 42/46, 91% |
+| **Fresh set, errors caught** | not run | **47/50, 94% (84% to 98%)** |
+| Fresh set, right citations accepted | not run | 13/13 |
+| Owner's "supported" citations accepted | 50/50 | 49/50 |
+| Owner's one "not supported" citation caught | no | yes |
+
+Fresh set by kind: number 14/14, condition 14/14, name 10/12, wrong document 9/10.
+
+**Missed**
+
+- P48 (name): "autoscaler committed the snapshot", but the document says orchestrator. Verdict: full. Luna quotes "orchestrator" and still says that it matches.
+- P01 (name): credits the tuning guidance to Aisha Rahman, who only asked about it. Verdict: partial.
+- P44 (wrong document): the notes only mention random exemplar order. Verdict: partial.
+
+**Not fixed:** luna's faithfulness verdicts, which are too strict (E2). That prompt was not changed.
