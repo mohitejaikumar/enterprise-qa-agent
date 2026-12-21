@@ -1,0 +1,309 @@
+"""Compare embedding models on a sample of the subset, each on two chunk sizes.
+
+The sample is every dev gold document plus others from the 50K subset, 8,000 in all, the same
+documents as EVALS E8. It is easier to search than 50K documents, so its scores are only for
+comparing the rows of one table.
+
+    uv run --group embeddings python -m enterprise_qa.embed_eval run MODEL... [--strategies ...]
+    uv run --group embeddings python -m enterprise_qa.embed_eval report
+
+Vectors are cached per model, chunking and sample, so a rerun costs nothing.
+"""
+
+import argparse
+import json
+import os
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+
+from enterprise_qa.chunk_eval import (
+    DEPTH,
+    dev_questions,
+    fuse,
+    index_chunks,
+    score_ranking,
+)
+from enterprise_qa.chunking import STRATEGIES, Chunk, load_chunks
+from enterprise_qa.config import load_config
+from enterprise_qa.eval_sets import _pick, load_subset
+from enterprise_qa.retrieval_metrics import Scores, bootstrap_means, percentile
+from enterprise_qa.schemas import Question
+from enterprise_qa.spend import Ledger
+
+SAMPLE_DOCS = 8_000
+SAMPLE_PURPOSE = "long-context"  # the name E8 drew it under; changing it changes the sample
+STRATEGY_CHOICES = ("blocks-400", "blocks-800")
+SAVE_EVERY = 1_000  # chunks per cached part
+QWEN_QUERY = "Instruct: Given a web search query, retrieve relevant passages that answer the query"
+METRICS = ("recall@5", "recall@10", "mrr", "facts in 2000", "facts in 5000")
+
+
+@dataclass(frozen=True)
+class Model:
+    provider: Literal["local", "openai"]
+    name: str
+    query_prefix: str = ""
+    max_tokens: int = 8192
+    batch_size: int = 16  # chunks per local batch
+
+
+MODELS = {
+    "bge-small": Model(
+        "local", "BAAI/bge-small-en-v1.5",
+        "Represent this sentence for searching relevant passages: ", 512, 256,
+    ),
+    "qwen3-0.6b": Model("local", "Qwen/Qwen3-Embedding-0.6B", f"{QWEN_QUERY}\nQuery:"),
+    "harrier-0.6b": Model("local", "microsoft/harrier-oss-v1-0.6b", f"{QWEN_QUERY}\nQuery: "),
+    "openai-3-small": Model("openai", "text-embedding-3-small"),
+}  # fmt: skip
+
+
+def sample_doc_ids(questions: Sequence[Question]) -> set[str]:
+    gold = {d for q in questions for d in q.gold_doc_ids}
+    seed = load_config().split.seed
+    others = _pick(load_subset() - gold, SAMPLE_DOCS - len(gold), seed=seed, purpose=SAMPLE_PURPOSE)
+    return gold | set(others)
+
+
+def vectors_path(strategy: str, model: Model) -> Path:
+    name = f"{strategy}-{SAMPLE_DOCS}docs--{model.name.split('/')[-1]}.npy"
+    return load_config().paths.cache / "vectors" / name
+
+
+class OpenAIEmbedder:
+    """Batches under the API's per-request limits; every request is checked against the cap."""
+
+    MAX_INPUTS = 2_048
+    MAX_TOKENS = 200_000  # the API allows 300,000; our counts come from another tokenizer
+
+    def __init__(self, model: Model) -> None:
+        import openai
+
+        config = load_config()
+        self.model, self.client = model, openai.OpenAI(max_retries=8, timeout=120)
+        self.price = config.prices[model.name]
+        self.ledger = Ledger(config.spend.ledger, config.spend.caps_usd)
+        self.run = "embed-eval"
+
+    def encode(self, texts: Sequence[str], sizes: Sequence[int] | None = None) -> np.ndarray:
+        sizes = sizes or [len(t) // 3 for t in texts]
+        out: list[list[float]] = []
+        start = 0
+        while start < len(texts):
+            end, used = start, 0
+            while end < len(texts) and end - start < self.MAX_INPUTS:
+                if used and used + sizes[end] > self.MAX_TOKENS:
+                    break
+                used += sizes[end]
+                end += 1
+            self.ledger.check(self.price.provider, self.price.usd(2 * used, 0))
+            response = self.client.embeddings.create(model=self.model.name, input=texts[start:end])
+            tokens = response.usage.total_tokens
+            self.ledger.record(
+                provider=self.price.provider, model=self.model.name, run=self.run,
+                input_tokens=tokens, output_tokens=0, usd=self.price.usd(tokens, 0),
+            )  # fmt: skip
+            out += [item.embedding for item in sorted(response.data, key=lambda d: d.index)]
+            start = end
+        vectors = np.asarray(out, dtype=np.float32)
+        return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+
+
+def embedder(model: Model):
+    if model.provider == "openai":
+        return OpenAIEmbedder(model)
+    from enterprise_qa.dense import Embedder
+
+    return Embedder(model.name, model.max_tokens, model.batch_size)
+
+
+def encode_queries(model: Model, encoder, texts: Sequence[str]) -> np.ndarray:
+    if model.provider == "openai":
+        return encoder.encode(texts)
+    return encoder.encode(texts, model.query_prefix)
+
+
+def chunk_vectors(model: Model, encoder, strategy: str, chunks: Sequence[Chunk]) -> np.ndarray:
+    """Vectors of the sample's chunks, embedding only the parts not yet cached."""
+    out = vectors_path(strategy, model)
+    if out.exists():
+        return np.load(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    texts = [c.titled for c in chunks]
+    parts, start, tokens = [], time.perf_counter(), 0
+    for first in range(0, len(texts), SAVE_EVERY):
+        part = out.with_name(f"{out.stem}.part{first}.npy")
+        batch = slice(first, first + SAVE_EVERY)
+        if not part.exists():
+            if model.provider == "openai":
+                vectors = encoder.encode(texts[batch], [c.tokens + 20 for c in chunks[batch]])
+            else:
+                vectors = encoder.encode(texts[batch])
+            if not np.isfinite(vectors).all():
+                raise SystemExit(f"{model.name}: vectors that are not numbers")
+            np.save(part, vectors)
+            tokens += sum(c.tokens for c in chunks[batch])
+            seconds = time.perf_counter() - start
+            done = min(first + SAVE_EVERY, len(texts))
+            print(
+                f"{model.name} {strategy}: {done:,} of {len(texts):,} chunks, {seconds:.0f}s, "
+                f"{tokens / seconds:,.0f} tokens/s",
+                flush=True,
+            )
+        parts.append(part)
+    vectors = np.concatenate([np.load(part) for part in parts])
+    np.save(out, vectors)
+    for part in parts:
+        part.unlink()
+    return vectors
+
+
+def sample_chunks(strategy: str, sample: set[str]) -> list[Chunk]:
+    return [c for c in load_chunks(strategy) if c.doc_id in sample]
+
+
+def bm25_rankings(strategy: str, chunks: Sequence[Chunk], questions: Sequence[Question]):
+    """Keyword rankings over the sample's chunks only, cached as JSON."""
+    path = load_config().paths.cache / "retrieval" / "sample" / f"{strategy}-bm25.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    from enterprise_qa.bm25 import connect, search_body
+
+    client = connect()
+    index = index_chunks(client, f"sample-{strategy}", chunks, STRATEGIES[strategy].titled)
+    rankings = {
+        q.question_id: [
+            hit["_id"]
+            for hit in client.search(index=index, body=search_body(q.question, DEPTH))["hits"][
+                "hits"
+            ]
+        ]
+        for q in questions
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rankings))
+    return rankings
+
+
+def query_latency(model: Model, encoder, questions: Sequence[Question]) -> dict[str, float]:
+    """Time to embed one question at a time, as a live search would, after a warm-up."""
+    texts = [q.question for q in questions[:60]]
+    encode_queries(model, encoder, texts[:10])
+    times = []
+    for text in texts[10:]:
+        start = time.perf_counter()
+        encode_queries(model, encoder, [text])
+        times.append((time.perf_counter() - start) * 1000)
+    return {"p50_ms": percentile(times, 50), "p95_ms": percentile(times, 95)}
+
+
+def results_path() -> Path:
+    return load_config().paths.cache / "metrics" / "embedders-sample.json"
+
+
+def run(model_names: Sequence[str], strategies: Sequence[str]) -> None:
+    questions = dev_questions()
+    sample = sample_doc_ids(questions)
+    whole = {c.doc_id: c.text for c in load_chunks("whole") if c.doc_id in sample}
+    path = results_path()
+    results = json.loads(path.read_text()) if path.exists() else {}
+    for name in model_names:
+        model = MODELS[name]
+        encoder = embedder(model)
+        queries = encode_queries(model, encoder, [q.question for q in questions])
+        for strategy in strategies:
+            chunks = sample_chunks(strategy, sample)
+            by_id = {c.chunk_id: c for c in chunks}
+            vectors = chunk_vectors(model, encoder, strategy, chunks)
+            keyword = bm25_rankings(strategy, chunks, questions)
+            scores: dict[str, list[Scores]] = {"dense": [], "fused": []}
+            for q, query in zip(questions, queries, strict=True):
+                rows = np.argsort(-(vectors @ query), kind="stable")[:DEPTH]
+                dense = [chunks[row].chunk_id for row in rows]
+                gold = "\n".join(whole[d] for d in q.gold_doc_ids)
+                for search, ids in (
+                    ("dense", dense),
+                    ("fused", fuse([dense, keyword[q.question_id]])),
+                ):
+                    scores[search].append(score_ranking(q, ids[:DEPTH], by_id, by_id, gold))
+            results[f"{name} {strategy}"] = {
+                "model": name, "strategy": strategy, "chunks": len(chunks),
+                "dims": int(vectors.shape[1]),
+                "per_question": {s: v for s, v in scores.items()},
+            }  # fmt: skip
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(results))
+            print(f"{name} {strategy}: scored", flush=True)
+        results[f"{name} latency"] = query_latency(model, encoder, questions)
+        path.write_text(json.dumps(results))
+
+
+def report() -> None:
+    results = json.loads(results_path().read_text())
+    runs = {k: v for k, v in results.items() if not k.endswith(" latency")}
+    for search in ("dense", "fused"):
+        print(f"\n### {search}, {SAMPLE_DOCS:,} documents, 282 dev questions\n")
+        print("| model | chunking | chunks | " + " | ".join(METRICS) + " |")
+        print("| --- " * (len(METRICS) + 3) + "|")
+        for r in runs.values():
+            means = bootstrap_means(r["per_question"][search], 2_000, 0)
+            cells = [f"{means[m].mean:.3f}" for m in METRICS]
+            print(
+                f"| {r['model']} | {r['strategy']} | {r['chunks']:,} | " + " | ".join(cells) + " |"
+            )
+        print("\nblocks-800 minus blocks-400, 95% interval of the paired difference\n")
+        for model in dict.fromkeys(r["model"] for r in runs.values()):
+            pair = [runs.get(f"{model} blocks-800"), runs.get(f"{model} blocks-400")]
+            if None in pair:
+                continue
+            gaps = [
+                {m: a[m] - b[m] for m in METRICS}
+                for a, b in zip(
+                    pair[0]["per_question"][search], pair[1]["per_question"][search], strict=True
+                )
+            ]
+            est = bootstrap_means(gaps, 2_000, 0)
+            cells = [
+                f"{m} {est[m].mean:+.3f} ({est[m].low:+.3f} to {est[m].high:+.3f})"
+                for m in ("recall@10", "facts in 5000")
+            ]
+            print(f"- {model}: " + "; ".join(cells))
+    print(
+        "\n### One question embedded at a time\n\n| model | P50 ms | P95 ms |\n| --- | --- | --- |"
+    )
+    for key, v in results.items():
+        if key.endswith(" latency"):
+            print(f"| {key.removesuffix(' latency')} | {v['p50_ms']:.0f} | {v['p95_ms']:.0f} |")
+
+
+def main() -> None:
+    cli = argparse.ArgumentParser(description="compare embedding models on a sample")
+    commands = cli.add_subparsers(dest="command", required=True)
+    go = commands.add_parser("run")
+    go.add_argument("models", nargs="+", choices=MODELS)
+    go.add_argument(
+        "--strategies", nargs="+", choices=STRATEGY_CHOICES, default=list(STRATEGY_CHOICES)
+    )
+    commands.add_parser("report")
+    args = cli.parse_args()
+    if args.command == "run":
+        if any(MODELS[m].provider == "openai" for m in args.models) and not os.environ.get(
+            "OPENAI_API_KEY"
+        ):
+            from dotenv import load_dotenv
+
+            from enterprise_qa.config import ROOT
+
+            load_dotenv(ROOT / ".env")
+        run(args.models, args.strategies)
+    else:
+        report()
+
+
+if __name__ == "__main__":
+    main()

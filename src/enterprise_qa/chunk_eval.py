@@ -135,9 +135,8 @@ def load_rankings(strategy: str, search: str) -> dict[str, Ranking]:
     return {r.question_id: r for r in rankings}
 
 
-def index_chunks(client: OpenSearch, strategy: str, chunks: Sequence[Chunk]) -> str:
-    """Rebuild the strategy's keyword index, so it can never be older than its chunks."""
-    index, titled = f"chunks-{strategy}", STRATEGIES[strategy].titled
+def index_chunks(client: OpenSearch, index: str, chunks: Sequence[Chunk], titled: bool) -> str:
+    """Rebuild a keyword index of the chunks, so it can never be older than they are."""
     client.indices.delete(index=index, ignore_unavailable=True)
     client.indices.create(index=index, body=INDEX_BODY)
     actions = (
@@ -154,7 +153,7 @@ def index_chunks(client: OpenSearch, strategy: str, chunks: Sequence[Chunk]) -> 
 
 def search_bm25(strategy: str, chunks: Sequence[Chunk], questions: Sequence[Question]) -> None:
     client = connect()
-    index = index_chunks(client, strategy, chunks)
+    index = index_chunks(client, f"chunks-{strategy}", chunks, STRATEGIES[strategy].titled)
     for q in questions[:20]:  # warm up, untimed
         client.search(index=index, body=search_body(q.question, DEPTH))
     rankings = []

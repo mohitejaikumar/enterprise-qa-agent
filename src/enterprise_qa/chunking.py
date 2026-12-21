@@ -68,6 +68,7 @@ STRATEGIES = {
     "fixed-400": Strategy("fixed", overlap=60),
     "blocks-400": Strategy("blocks"),
     "blocks-200": Strategy("blocks", size=200),
+    "blocks-800": Strategy("blocks", size=800),  # for models that read more than 512 tokens
     "semantic-400": Strategy("semantic"),
     "child-128": Strategy("blocks", size=128, parent=400),
     "blocks-400-untitled": Strategy("blocks", titled=False),

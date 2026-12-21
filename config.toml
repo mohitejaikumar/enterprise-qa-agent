@@ -57,3 +57,8 @@ output = 5.00
 provider = "openai"
 input = 2.50
 output = 15.00
+
+[prices."text-embedding-3-small"]   # embeddings have no output tokens
+provider = "openai"
+input = 0.02
+output = 0.0
