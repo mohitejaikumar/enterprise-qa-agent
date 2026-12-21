@@ -12,6 +12,7 @@ ledger = "data/spend.jsonl"
 [spend.caps_usd]
 anthropic = 25.0
 openai = 15.0
+voyage = 0.0   # free tokens only: 200M per model, counted in the ledger
 
 [split]
 seed = 20261218
@@ -61,4 +62,14 @@ output = 15.00
 [prices."text-embedding-3-small"]   # embeddings have no output tokens
 provider = "openai"
 input = 0.02
+output = 0.0
+
+[prices."voyage-4-lite"]   # after the first 200M tokens, which are free
+provider = "voyage"
+input = 0.02
+output = 0.0
+
+[prices."voyage-4"]
+provider = "voyage"
+input = 0.06
 output = 0.0

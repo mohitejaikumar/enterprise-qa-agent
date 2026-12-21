@@ -45,7 +45,7 @@ METRICS = ("recall@5", "recall@10", "mrr", "facts in 2000", "facts in 5000")
 
 @dataclass(frozen=True)
 class Model:
-    provider: Literal["local", "openai"]
+    provider: Literal["local", "openai", "voyage"]
     name: str
     query_prefix: str = ""
     max_tokens: int = 8192
@@ -60,6 +60,8 @@ MODELS = {
     "qwen3-0.6b": Model("local", "Qwen/Qwen3-Embedding-0.6B", f"{QWEN_QUERY}\nQuery:"),
     "harrier-0.6b": Model("local", "microsoft/harrier-oss-v1-0.6b", f"{QWEN_QUERY}\nQuery: "),
     "openai-3-small": Model("openai", "text-embedding-3-small"),
+    "voyage-4-lite": Model("voyage", "voyage-4-lite"),
+    "voyage-4": Model("voyage", "voyage-4"),
 }  # fmt: skip
 
 
@@ -114,9 +116,80 @@ class OpenAIEmbedder:
         return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
 
 
+class VoyageEmbedder:
+    """Voyage's embeddings API, used only within its free tokens.
+
+    The ledger caps Voyage at $0. Tokens up to FREE_TOKENS per model are recorded as costing
+    nothing; past that a request is priced and the cap refuses it.
+    """
+
+    URL = "https://api.voyageai.com/v1/embeddings"
+    MAX_INPUTS = 1_000
+    MAX_TOKENS = 100_000  # the API allows 320,000 for voyage-4; our counts are estimates
+    FREE_TOKENS = 190_000_000  # of the 200M free, leaving room for estimates being low
+
+    def __init__(self, model: Model) -> None:
+        import httpx
+
+        config = load_config()
+        self.model, self.price = model, config.prices[model.name]
+        self.ledger = Ledger(config.spend.ledger, config.spend.caps_usd)
+        key = os.environ["VOYAGE_API_KEY"]
+        self.client = httpx.Client(headers={"Authorization": f"Bearer {key}"}, timeout=120)
+
+    def used(self) -> int:
+        path = self.ledger.path
+        lines = path.read_text().splitlines() if path.exists() else []
+        entries = (json.loads(line) for line in lines if line)
+        return sum(e["input_tokens"] for e in entries if e["model"] == self.model.name)
+
+    def usd(self, tokens: int) -> float:
+        paid = max(0, self.used() + tokens - self.FREE_TOKENS)
+        return self.price.usd(paid, 0)
+
+    def post(self, texts: Sequence[str], input_type: str) -> dict:
+        body = {"input": list(texts), "model": self.model.name, "input_type": input_type}
+        for attempt in range(10):
+            response = self.client.post(self.URL, json=body)
+            if response.status_code == 429 or response.status_code >= 500:
+                time.sleep(min(60, 2**attempt))
+                continue
+            if response.is_error:  # the body names the problem and never holds the key
+                raise SystemExit(f"Voyage {response.status_code}: {response.text[:300]}")
+            return response.json()
+        raise SystemExit("Voyage kept refusing: too many requests or server errors")
+
+    def encode(
+        self, texts: Sequence[str], sizes: Sequence[int] | None = None, input_type: str = "document"
+    ) -> np.ndarray:
+        sizes = sizes or [len(t) // 3 for t in texts]
+        out: list[list[float]] = []
+        start = 0
+        while start < len(texts):
+            end, used = start, 0
+            while end < len(texts) and end - start < self.MAX_INPUTS:
+                if used and used + sizes[end] > self.MAX_TOKENS:
+                    break
+                used += sizes[end]
+                end += 1
+            self.ledger.check(self.price.provider, self.usd(2 * used))
+            reply = self.post(texts[start:end], input_type)
+            tokens = reply["usage"]["total_tokens"]
+            self.ledger.record(
+                provider=self.price.provider, model=self.model.name, run="embed-eval",
+                input_tokens=tokens, output_tokens=0, usd=self.usd(tokens),
+            )  # fmt: skip
+            out += [item["embedding"] for item in sorted(reply["data"], key=lambda d: d["index"])]
+            start = end
+        vectors = np.asarray(out, dtype=np.float32)
+        return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+
+
 def embedder(model: Model):
     if model.provider == "openai":
         return OpenAIEmbedder(model)
+    if model.provider == "voyage":
+        return VoyageEmbedder(model)
     from enterprise_qa.dense import Embedder
 
     return Embedder(model.name, model.max_tokens, model.batch_size)
@@ -125,6 +198,8 @@ def embedder(model: Model):
 def encode_queries(model: Model, encoder, texts: Sequence[str]) -> np.ndarray:
     if model.provider == "openai":
         return encoder.encode(texts)
+    if model.provider == "voyage":
+        return encoder.encode(texts, input_type="query")
     return encoder.encode(texts, model.query_prefix)
 
 
@@ -140,7 +215,7 @@ def chunk_vectors(model: Model, encoder, strategy: str, chunks: Sequence[Chunk])
         part = out.with_name(f"{out.stem}.part{first}.npy")
         batch = slice(first, first + SAVE_EVERY)
         if not part.exists():
-            if model.provider == "openai":
+            if model.provider in ("openai", "voyage"):
                 vectors = encoder.encode(texts[batch], [c.tokens + 20 for c in chunks[batch]])
             else:
                 vectors = encoder.encode(texts[batch])
@@ -202,18 +277,26 @@ def query_latency(model: Model, encoder, questions: Sequence[Question]) -> dict[
     return {"p50_ms": percentile(times, 50), "p95_ms": percentile(times, 95)}
 
 
-def results_path() -> Path:
-    return load_config().paths.cache / "metrics" / "embedders-sample.json"
+def results_path(model: str) -> Path:
+    """One file per model, so that runs of different models can go on at the same time."""
+    return load_config().paths.cache / "metrics" / "embedders-sample" / f"{model}.json"
+
+
+def load_results() -> dict:
+    results: dict = {}
+    for path in sorted((load_config().paths.cache / "metrics" / "embedders-sample").glob("*.json")):
+        results.update(json.loads(path.read_text()))
+    return results
 
 
 def run(model_names: Sequence[str], strategies: Sequence[str]) -> None:
     questions = dev_questions()
     sample = sample_doc_ids(questions)
     whole = {c.doc_id: c.text for c in load_chunks("whole") if c.doc_id in sample}
-    path = results_path()
-    results = json.loads(path.read_text()) if path.exists() else {}
     for name in model_names:
         model = MODELS[name]
+        path = results_path(name)
+        results = json.loads(path.read_text()) if path.exists() else {}
         encoder = embedder(model)
         queries = encode_queries(model, encoder, [q.question for q in questions])
         for strategy in strategies:
@@ -244,7 +327,7 @@ def run(model_names: Sequence[str], strategies: Sequence[str]) -> None:
 
 
 def report() -> None:
-    results = json.loads(results_path().read_text())
+    results = load_results()
     runs = {k: v for k, v in results.items() if not k.endswith(" latency")}
     for search in ("dense", "fused"):
         print(f"\n### {search}, {SAMPLE_DOCS:,} documents, 282 dev questions\n")
@@ -292,9 +375,7 @@ def main() -> None:
     commands.add_parser("report")
     args = cli.parse_args()
     if args.command == "run":
-        if any(MODELS[m].provider == "openai" for m in args.models) and not os.environ.get(
-            "OPENAI_API_KEY"
-        ):
+        if any(MODELS[m].provider != "local" for m in args.models):
             from dotenv import load_dotenv
 
             from enterprise_qa.config import ROOT

@@ -64,3 +64,52 @@ def test_every_openai_request_is_checked_and_recorded(fake_openai):
 def test_the_sample_is_the_one_e8_used():
     assert embed_eval.SAMPLE_PURPOSE == "long-context"
     assert embed_eval.SAMPLE_DOCS == 8_000
+
+
+def voyage(tmp_path, monkeypatch, used_before=0):
+    from enterprise_qa.embed_eval import VoyageEmbedder
+    from enterprise_qa.spend import Ledger
+
+    ledger = Ledger(tmp_path / "spend.jsonl", {"voyage": 0.0})
+    if used_before:
+        ledger.record(
+            provider="voyage", model="voyage-4", run="x", input_tokens=used_before,
+            output_tokens=0, usd=0.0,
+        )  # fmt: skip
+    embedder = VoyageEmbedder.__new__(VoyageEmbedder)
+    embedder.model = MODELS["voyage-4"]
+    embedder.price = embed_eval.load_config().prices["voyage-4"]
+    embedder.ledger = ledger
+    sent = []
+
+    def post(texts, input_type):
+        sent.append((list(texts), input_type))
+        data = [{"index": i, "embedding": [1.0, float(i)]} for i in range(len(texts))]
+        return {"data": data[::-1], "usage": {"total_tokens": 7 * len(texts)}}
+
+    embedder.post = post
+    return embedder, sent
+
+
+def test_voyage_within_free_tokens_costs_nothing(tmp_path, monkeypatch):
+    embedder, sent = voyage(tmp_path, monkeypatch)
+    vectors = embedder.encode(["a", "b"], input_type="query")
+    assert sent == [(["a", "b"], "query")]
+    assert vectors.shape == (2, 2) and vectors[0][1] == 0
+    assert embedder.ledger.spent("voyage") == 0
+    assert embedder.used() == 14
+
+
+def test_voyage_refuses_once_free_tokens_run_out(tmp_path, monkeypatch):
+    from enterprise_qa.spend import SpendCapExceeded
+
+    embedder, sent = voyage(tmp_path, monkeypatch, used_before=embedder_free())
+    with pytest.raises(SpendCapExceeded):
+        embedder.encode(["a"], sizes=[10])
+    assert sent == []
+
+
+def embedder_free():
+    from enterprise_qa.embed_eval import VoyageEmbedder
+
+    return VoyageEmbedder.FREE_TOKENS
