@@ -92,6 +92,12 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 27. A sample flatters every model
 - voyage-4-lite's fused recall@10 was 0.952 on 8,000 documents and 0.865 on 50,000. More documents means more near-misses to rank above the gold one. The sample is good for ranking models against each other, not for promising a number.
 
+### 28. Approximate search can miss the best answer outright
+- With HNSW at ef_search 200, 6 dev questions lost a gold document from the dense top 10. In 4 of them exact search had ranked the gold chunk first, and HNSW did not return it in its top 100 at all. Raising ef_search to 400 brought overlap with exact search to 0.995 for about 1 ms more. Measure ANN recall against exact search; do not assume misses are near-ties.
+
+### 29. The vector store mattered less than its memory settings
+- In 16-bit floats, OpenSearch and pgvector tied on quality (overlap@10 0.995 at ef 400) and speed (P95 10-11 ms). The surprises came from memory: pgvector's fp32 index did not fit in its cache and its P95 rose tenfold, Postgres's planner once chose a full scan, and OpenSearch was killed when both ran out of Docker's 8 GB during a build. Docker's own 16 GB disk also filled up. Size memory and disk to the index before comparing speed.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget

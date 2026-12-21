@@ -309,3 +309,59 @@ Fused trails BM25 alone on conflicting (-0.08) and project (-0.03) questions, a 
 - `qst_0201` (semantic): Feb 14, 2026 APAC outage. Dates and region names are in the question, but the 50K subset holds many similar incident threads.
 - `qst_0437` (completeness): nine postmortems to count over; a top 10 cannot hold them.
 
+### E11. Vector stores: OpenSearch k-NN against pgvector, both HNSW (2026-12-21, `19f6b40`)
+
+- **Config:** the 207,927 voyage-4-lite vectors of E10 (`blocks-400`, 50K subset), 282 dev questions, top 100 per question. Both stores: HNSW, M=16, ef_construction=128, inner product, in fp32 and fp16 (OpenSearch: faiss with `sq` 16 bits; pgvector: `halfvec` expression index). ef_search 100 / 200 / 400. Filtered runs keep only chunks from the source of the question's first gold document. Reference: exact search with numpy. OpenSearch 3.10.1 (2 GB heap) and Postgres 18.7 + pgvector 1.0.0 (shared_buffers 1.5 GB), both in Docker with 8 GB, timed from the client. Run: `python -m enterprise_qa.store_eval load opensearch|pgvector`, `search`, `report`.
+- **Cost:** $0 (question vectors from Voyage's free tokens, about 10K tokens).
+- **Takeaway:** in fp16 both stores give the same quality and speed: overlap@10 with exact 0.985-0.995, fused recall@10 within 0.012 of exact, P50 6-8 ms, P95 9-11 ms. fp16 loses nothing measurable against fp32 and halves the graph. Approximate search costs 1-4 points of dense recall@10 at ef 100-200, but fusion with BM25 hides most of it. pgvector loads 13x faster (binary COPY against JSON bulk) and builds faster, but has no BM25.
+
+Building (sizes measured after the build finished):
+
+| Store | Precision | Load s | Graph build s | Graph in memory | On disk |
+| --- | --- | ---: | ---: | ---: | ---: |
+| OpenSearch | fp32 | 235 | 126 (force-merge) | 842 MB | 1,661 MB |
+| OpenSearch | fp16 | 258 | 224 (force-merge) | 436 MB | 1,255 MB |
+| pgvector | fp32 | 19 | 114 | 1,624 MB index | 1,117 MB table + index |
+| pgvector | fp16 | 19 | 35 | 541 MB index | 1,117 MB table + index |
+
+OpenSearch's disk is about twice the raw vectors (850 MB in fp32), which fits it keeping a copy outside the faiss file; not checked in its docs. pgvector's table holds the fp32 vectors; the fp16 index holds its own copy.
+
+No filter:
+
+| Config | Overlap@10 | Overlap@100 | Dense recall@10 | Fused recall@10 | Fused facts in 5,000 | P50 ms | P95 ms | P99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| exact (numpy, in process) | 1.000 | 1.000 | 0.790 | 0.859 | 0.848 | 5.4 | 6.5 | 8.2 |
+| OpenSearch fp32 ef100 | 0.970 | 0.883 | 0.760 | 0.852 | 0.841 | 10.0 | 18.9 | 25.1 |
+| OpenSearch fp32 ef200 | 0.989 | 0.951 | 0.769 | 0.847 | 0.844 | 7.2 | 12.7 | 16.7 |
+| OpenSearch fp32 ef400 | 0.996 | 0.982 | 0.779 | 0.857 | 0.848 | 7.8 | 12.7 | 15.0 |
+| OpenSearch fp16 ef100 | 0.962 | 0.882 | 0.749 | 0.853 | 0.841 | 5.5 | 8.0 | 10.4 |
+| OpenSearch fp16 ef200 | 0.985 | 0.952 | 0.769 | 0.847 | 0.844 | 6.5 | 8.9 | 10.9 |
+| **OpenSearch fp16 ef400** | 0.995 | 0.982 | 0.783 | 0.857 | 0.848 | 7.6 | 9.7 | 12.8 |
+| pgvector fp32 ef100 † | 0.974 | 0.910 | 0.761 | 0.845 | 0.843 | 39.9 | 101.5 | 135.6 |
+| pgvector fp32 ef200 ‡ | 1.000 | 1.000 | 0.790 | 0.859 | 0.848 | 323.5 | 392.8 | 503.2 |
+| pgvector fp32 ef400 † | 0.995 | 0.987 | 0.779 | 0.858 | 0.848 | 31.4 | 123.8 | 187.5 |
+| pgvector fp16 ef100 | 0.977 | 0.911 | 0.754 | 0.850 | 0.839 | 12.4 | 42.4 | 74.3 |
+| pgvector fp16 ef200 | 0.987 | 0.963 | 0.769 | 0.851 | 0.846 | 6.3 | 9.0 | 10.9 |
+| **pgvector fp16 ef400** | 0.995 | 0.988 | 0.779 | 0.858 | 0.848 | 7.6 | 10.9 | 12.0 |
+
+† The 1.6 GB fp32 index does not fit in the 1.5 GB of shared_buffers, so pages come from the OS cache over Docker's file share: these times measure the cache, not HNSW.
+‡ The planner chose a parallel sequential scan (exact search) instead of the index: perfect overlap, 324 ms.
+Fused recall here (0.859 exact) is a little below E10 (0.865) because dense contributes its top 100 instead of 300.
+
+Filtered to one source (a source holds from 1.5% of chunks, Jira and GitHub, to 39%, Slack):
+
+| Config | Overlap@10 | Overlap@100 | Dense recall@10 | P50 ms | P95 ms | P99 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| exact (numpy) | 1.000 | 1.000 | 0.841 | 1.5 | 15.4 | 34.4 |
+| OpenSearch fp16 ef200 | 0.983 | 0.888 | 0.820 | 7.1 | 10.5 | 20.8 |
+| OpenSearch fp16 ef400 | 0.988 | 0.900 | 0.834 | 7.7 | 10.2 | 12.1 |
+| pgvector fp16 ef200 | 0.958 | 0.946 | 0.816 | 12.9 | 37.2 | 41.4 |
+| pgvector fp16 ef400 | 0.998 | 0.996 | 0.837 | 50.3 | 102.7 | 111.6 |
+
+OpenSearch at ef100 had P99 of 243-261 ms with a filter, from a few slow questions; the cause was not checked (its filtered search can switch to exact search). pgvector fp16 at ef 100-200 loses 4-6 points of overlap@10 with a filter; no list came back short, so its iterative scans filled the 100 rows. Why it lost overlap was not checked.
+
+**Failure examples** (OpenSearch fp16 ef200, no filter): 6 questions have a gold document in exact search's top 10 but not in HNSW's. In 4 of them exact search ranked the gold chunk **first**, and HNSW's top 100 does not hold that chunk at all: the greedy walk never reached it (a local minimum or a poorly linked node), not a near-tie.
+- `qst_0035` (basic): gold chunk rank 1 in exact (score 0.625, 11th 0.564); absent from HNSW's 100. Fusion still finds the document through BM25.
+- `qst_0145` (basic): rank 1 in exact (0.654 against 0.512); absent from HNSW. The only one where the fused top 10 loses the gold document too.
+- `qst_0456` (miscellaneous): rank 1 in exact (0.534 against 0.404); absent from HNSW, rescued by BM25.
+- `qst_0117` (basic): rank 6, a near-tie (0.612 against 0.604); dropped just below the top 10.
