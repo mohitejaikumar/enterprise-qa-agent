@@ -240,3 +240,29 @@ Fused recall@10 by type (fixed / blocks / semantic): semantic questions 0.587 / 
 | Qwen3 0.6B (8,192 tokens) | `blocks-400` | 0.757 | 0.812 | 0.732 | 0.780 |
 
 `whole` minus `blocks-400` with Qwen: recall@10 -0.032 (-0.064 to -0.000), facts in 5,000 -0.036 (-0.071 to -0.003).
+
+### E9. Embedding models on the 8,000-document sample (2026-12-21, `7c629a4`)
+
+- **Config:** the E8 sample (8,000 documents, 282 dev questions). Six models, each on `blocks-400` (D20) and `blocks-800`, exact search. Fused = with BM25 over the same sample chunks, reciprocal rank, k=60. Run: `python -m enterprise_qa.embed_eval run MODEL...` then `report`.
+- **Cost:** OpenAI $0.39 (19.6M tokens). Voyage $0, within free tokens (20.6M tokens per model; a payment method was added because accounts without one are held to 10K tokens a minute). Local models: Qwen and harrier about 45 minutes per chunking each, bge-small a few minutes.
+- **Takeaway:** voyage-4 leads alone (dense recall@10 +0.094 over harrier, +0.076 over OpenAI 3-small). With BM25 fused in, the gaps shrink to 3 points, and voyage-4-lite ties voyage-4. 800-token chunks help no model, so D20 stands.
+
+| Model | Runs on | Dims | Dense recall@10 | Dense facts in 5,000 | Fused recall@10 | Fused facts in 5,000 | One query, P50 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| bge-small-en-v1.5 | laptop | 384 | 0.734 | 0.702 | 0.882 | 0.853 | 6 ms |
+| Qwen3-Embedding-0.6B | laptop | 1024 | 0.812 | 0.780 | 0.916 | 0.881 | 23 ms |
+| harrier-oss-v1-0.6b | laptop | 1024 | 0.829 | 0.800 | 0.920 | 0.882 | 22 ms |
+| text-embedding-3-small | OpenAI | 1536 | 0.847 | 0.798 | 0.919 | 0.893 | 531 ms |
+| voyage-4-lite | Voyage | 1024 | 0.904 | 0.882 | 0.952 | 0.913 | 353 ms |
+| voyage-4 | Voyage | 1024 | 0.923 | 0.917 | 0.948 | 0.924 | 328 ms |
+
+All rows `blocks-400`. API query times are from a laptop in India and include the network.
+
+Paired differences, 95% intervals: voyage-4 minus voyage-4-lite, dense recall@10 +0.019 (+0.001 to +0.039), fused -0.004 (-0.016 to +0.008), fused facts +0.011 (+0.004 to +0.021). voyage-4 minus harrier, fused recall@10 +0.028 (+0.009 to +0.051). harrier minus Qwen, dense recall@10 +0.017 (-0.017 to +0.048). `blocks-800` minus `blocks-400`, dense recall@10, ranges from -0.019 to -0.002 across models, none above zero.
+
+**Failure examples** (voyage-4, fused: 24 questions miss a gold document in the top 10; 9 completeness, 7 semantic, 6 project):
+- `qst_0043` (basic): p99 jump in us-west-2. Still not found; the Slack thread's title is only "eng-runtime".
+- `qst_0190` (semantic): "older route configuration payloads … rejected"; missed by every model.
+- `qst_0242` (semantic): "a third party AI service into another company's cloud catalog", a roundabout way of saying a marketplace listing.
+- `qst_0414` (conflicting): INC-9821, OOM or driver stalls. Neither gold document in the top 10.
+- `qst_0437` (completeness): nine postmortems to count over; a ranking of 10 cannot hold them.
