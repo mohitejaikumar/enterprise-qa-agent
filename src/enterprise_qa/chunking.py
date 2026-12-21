@@ -284,7 +284,7 @@ def chunk_all(docs: Iterable[ParsedDocument], strategy: Strategy) -> Iterator[li
     from enterprise_qa.dense import Embedder
 
     embedder, tokenize = Embedder(load_config().chunking.model), load_tokenizer()
-    for batch in batched(docs, 1_000, strict=False):
+    for batch in batched(docs, 1_000):
         # The model is fast only on large batches: collect the sentences first, then cut.
         sentences: dict[str, int] = {}
 
