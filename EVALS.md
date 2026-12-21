@@ -6,6 +6,13 @@
 | --- | --- | ---: | ---: | ---: |
 | Retrieval | BM25 | 0.602 | 0.664 | 0.590 |
 
+**Retrieval on the 50K subset** (dev, 282 questions with gold documents; easier than the full corpus)
+
+| Config | Recall@10 | MRR | Answer words in 5,000 tokens |
+| --- | ---: | ---: | ---: |
+| BM25, `blocks-400` (E7) | 0.804 | 0.713 | 0.751 |
+| BM25 + voyage-4-lite fused, `blocks-400` (E10) | 0.865 | 0.784 | 0.852 |
+
 **Answers** (dev split, 300 questions, judged by gpt-6-luna)
 
 | Config | Correctness | Completeness | Faithfulness | Citation precision | Citation recall |
@@ -266,3 +273,39 @@ Paired differences, 95% intervals: voyage-4 minus voyage-4-lite, dense recall@10
 - `qst_0242` (semantic): "a third party AI service into another company's cloud catalog", a roundabout way of saying a marketplace listing.
 - `qst_0414` (conflicting): INC-9821, OOM or driver stalls. Neither gold document in the top 10.
 - `qst_0437` (completeness): nine postmortems to count over; a ranking of 10 cannot hold them.
+
+### E10. voyage-4-lite on the 50K subset (2026-12-21, `c398676`)
+
+- **Config:** all 207,927 `blocks-400` chunks of the 50K subset embedded with voyage-4-lite (D21), exact search, 282 dev questions. Fused with E7's BM25 rankings, reciprocal rank, k=60. Compared with E7's bge-small on the same chunks and questions. Run: `python -m enterprise_qa.embed_eval subset voyage-4-lite`.
+- **Cost:** $0, 64.3M tokens within the free tokens (84.9M of 200M now used for this model). 15 minutes to embed, about 71K tokens a second.
+- **Latency:** exact search over 207,927 vectors of 1,024 numbers: P50 5 ms, P95 6 ms on the laptop, not counting the question's embedding (about 350 ms, E9).
+- **Takeaway:** voyage-4-lite fused beats BM25 by 6.2 points of recall@10 (+0.027 to +0.098) and 10.1 points of answer words in 5,000 tokens (+0.069 to +0.133). With bge-small, fusing lowered recall; with voyage-4-lite it raises it (learning 26). Scores fall from the 8,000-document sample (0.952) to 0.865 here (learning 27).
+
+| Search | Recall@5 | Recall@10 | Recall@50 | MRR | Facts in 2,000 | Facts in 5,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BM25 | 0.755 | 0.804 | 0.893 | 0.713 | 0.672 | 0.751 |
+| bge-small dense | 0.595 | 0.645 | 0.740 | 0.552 | 0.543 | 0.610 |
+| bge-small fused | 0.743 | 0.788 | 0.908 | 0.707 | 0.673 | 0.759 |
+| voyage-4-lite dense | 0.716 | 0.790 | 0.908 | 0.694 | 0.681 | 0.773 |
+| **voyage-4-lite fused** | **0.820** | **0.865** | **0.938** | **0.784** | **0.763** | **0.852** |
+
+voyage-4-lite minus bge-small, 95% intervals: dense recall@10 +0.145 (+0.097 to +0.192), facts in 5,000 +0.163 (+0.121 to +0.205); fused recall@10 +0.077 (+0.041 to +0.115), facts +0.093 (+0.065 to +0.123).
+
+Recall@10 by question type:
+
+| Search | basic | completeness | conflicting | constrained | intra-document | misc | project | semantic |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BM25 | 0.876 | 0.489 | 0.917 | 0.972 | 1.000 | 0.917 | 0.885 | 0.587 |
+| bge-small fused | 0.933 | 0.437 | 0.875 | 0.944 | 1.000 | 1.000 | 0.773 | 0.493 |
+| voyage-4-lite dense | 0.905 | 0.445 | 0.792 | 0.889 | 0.833 | 1.000 | 0.745 | 0.627 |
+| voyage-4-lite fused | 0.981 | 0.546 | 0.833 | 0.944 | 1.000 | 1.000 | 0.854 | 0.680 |
+
+Fused trails BM25 alone on conflicting (-0.08) and project (-0.03) questions, a few questions each: a sign that equal weights are not best, for Gate E.
+
+**Failure examples** (fused: 29 questions with no gold document in the top 10; 24 semantic, 2 basic, 2 completeness, 1 conflicting):
+- `qst_0043` (basic): p99 jump in us-west-2. Missed by every configuration so far; the Slack thread's title is only "eng-runtime".
+- `qst_0186` (semantic): "keeping long, stop-and-go chat sessions cheap without replaying the whole history", a paraphrase of session state caching with no shared keywords.
+- `qst_0197` (semantic): the first 60-90 minutes of a major outage. Many runbooks and postmortems describe incident steps, so the gold one is outranked by look-alikes.
+- `qst_0201` (semantic): Feb 14, 2026 APAC outage. Dates and region names are in the question, but the 50K subset holds many similar incident threads.
+- `qst_0437` (completeness): nine postmortems to count over; a top 10 cannot hold them.
+

@@ -86,6 +86,12 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 25. A title in front of every chunk is cheap and worth it
 - Without the title, chunks lost about 5 points of answer words in the same budget. A Slack message cut away from its thread does not say which channel or incident it belongs to.
 
+### 26. Fusion only helps when both searches are good
+- On the same 50K chunks, fusing BM25 with bge-small lowered recall@10 (0.804 to 0.788); fusing it with voyage-4-lite raised it (0.804 to 0.865). Reciprocal rank fusion gives both lists equal weight, so a weak list pushes good keyword hits down. The gain came mostly from "semantic" questions, which reword the document (BM25 0.587, fused 0.680), and they are still 24 of the 29 misses.
+
+### 27. A sample flatters every model
+- voyage-4-lite's fused recall@10 was 0.952 on 8,000 documents and 0.865 on 50,000. More documents means more near-misses to rank above the gold one. The sample is good for ranking models against each other, not for promising a number.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
