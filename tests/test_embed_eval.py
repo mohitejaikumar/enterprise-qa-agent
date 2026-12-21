@@ -113,3 +113,27 @@ def embedder_free():
     from enterprise_qa.embed_eval import VoyageEmbedder
 
     return VoyageEmbedder.FREE_TOKENS
+
+
+def test_embed_chunks_resumes_from_saved_parts(tmp_path):
+    from enterprise_qa.chunking import Chunk
+
+    chunks = [
+        Chunk(chunk_id=f"d#{i}", doc_id="d", title="T", text=f"text {i}", tokens=3)
+        for i in range(5)
+    ]
+    calls = []
+
+    class Encoder:
+        def encode(self, texts):
+            calls.append(len(texts))
+            return np.ones((len(texts), 2), dtype=np.float32)
+
+    out = tmp_path / "v.npy"
+    np.save(tmp_path / "v.part0.npy", np.zeros((2, 2), dtype=np.float32))  # already done
+    vectors = embed_eval.embed_chunks(MODELS["bge-small"], Encoder(), chunks, out, 2)
+    assert calls == [2, 1]  # the saved first part is not embedded again
+    assert vectors.shape == (5, 2) and vectors[:2].sum() == 0
+    assert out.exists() and not list(tmp_path.glob("*.part*"))
+    assert embed_eval.embed_chunks(MODELS["bge-small"], Encoder(), chunks, out, 2).shape == (5, 2)
+    assert calls == [2, 1]

@@ -111,6 +111,29 @@ Gates A-G are open until eval numbers exist.
 - **Why:** The numbers tie, so the choice rests on citations (D1, D7): every chunk starts at a message or section boundary and keeps its author, time and headings. Semantic needs an extra embedding pass and can still cut inside a message.
 - **Consequences:** Chunks follow the parsers, so a parser bug changes chunks. The 400-token size comes from bge-small's 512-token input; Gate C may allow larger chunks, to be measured then.
 
+## D21. Gate C: voyage-4-lite embeds chunks and questions (2026-12-21)
+- **Question:** Which model turns chunks and questions into vectors? It sets how much meaning-based search adds to keyword search, the cost of embedding 512K documents, and a step in every query's latency.
+- **Options:** (E9, 8,000-document sample, `blocks-400`, 282 dev questions)
+
+| Model | Kind | Dims | Dense recall@10 | Fused recall@10 | Fused answer words in 5,000 | Query P50 | Full corpus (~670M tokens) |
+|---|---|---:|---:|---:|---:|---:|---|
+| bge-small | local, 33M params | 384 | 0.734 | 0.882 | 0.853 | 6 ms | $0, ~4 h on the laptop |
+| harrier-0.6b | local, open (MIT) | 1024 | 0.829 | 0.920 | 0.882 | 22 ms | $0, ~49 h on the laptop |
+| OpenAI 3-small | API | 1536 | 0.847 | 0.919 | 0.893 | 531 ms | ~$13, over the $15 cap with what is spent |
+| **voyage-4-lite** | API | 1024 | **0.904** | **0.952** | 0.913 | 353 ms | **~$10** after 200M free tokens |
+| voyage-4 | API | 1024 | 0.923 | 0.948 | 0.924 | 328 ms | ~$33 |
+
+- **Evidence:** E9, $0 (Voyage within free tokens, OpenAI $0.39). voyage-4 against lite: dense recall@10 +0.019 (+0.001 to +0.039), fused recall@10 -0.004 (-0.016 to +0.008), fused answer words +0.011 (+0.004 to +0.021). voyage-4 against harrier: fused recall@10 +0.028 (+0.009 to +0.051). 800-token chunks helped no model, so D20 stands.
+- **Choice:** voyage-4-lite, chosen by the owner on the coding agent's recommendation.
+- **Why:** We will search with keywords and meaning fused (Phase 2), and there lite ties voyage-4 on recall and trails it by one point of answer words, at a third of the price. It beats the free models by 3 points of fused recall, more than the intervals allow for. It is about as fast as voyage-4 per query.
+- **Trade-offs accepted:**
+  - About 350 ms per question for a network call, against about 20 ms for a local model. Gate G may cache question vectors or move to a local model if this dominates P95.
+  - Every document and question goes to Voyage. A company with strict data rules would host the open harrier model instead, measured in E9 at 3 points lower.
+  - Vectors only work with the model that made them: changing models means embedding everything again.
+  - Free tokens run out on the full corpus: about $10 at $0.02 per million, to be approved before Phase 2's full run.
+  - voyage-4 is better used alone (+2 points dense recall), so if fusion is dropped later this choice is worth revisiting.
+- **Consequences:** Gate D stores 1024-number vectors (~850 MB for the 208K chunks of 50K documents in float32). The 50K run is logged in E10 and checked against bge-small in E7.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 

@@ -6,6 +6,10 @@ comparing the rows of one table.
 
     uv run --group embeddings python -m enterprise_qa.embed_eval run MODEL... [--strategies ...]
     uv run --group embeddings python -m enterprise_qa.embed_eval report
+    uv run --group embeddings python -m enterprise_qa.embed_eval subset MODEL
+
+`subset` embeds every chunk of the 50K subset with the chosen model, searches it for the dev
+questions and compares it with the chunking comparison's bge-small (EVALS E7).
 
 Vectors are cached per model, chunking and sample, so a rerun costs nothing.
 """
@@ -23,10 +27,15 @@ import numpy as np
 
 from enterprise_qa.chunk_eval import (
     DEPTH,
+    Ranking,
     dev_questions,
     fuse,
     index_chunks,
+    load_rankings,
+    ranking_path,
+    save,
     score_ranking,
+    score_strategy,
 )
 from enterprise_qa.chunking import STRATEGIES, Chunk, load_chunks
 from enterprise_qa.config import load_config
@@ -39,6 +48,8 @@ SAMPLE_DOCS = 8_000
 SAMPLE_PURPOSE = "long-context"  # the name E8 drew it under; changing it changes the sample
 STRATEGY_CHOICES = ("blocks-400", "blocks-800")
 SAVE_EVERY = 1_000  # chunks per cached part
+SUBSET_STRATEGY = "blocks-400"  # D20
+SUBSET_SAVE_EVERY = 10_000
 QWEN_QUERY = "Instruct: Given a web search query, retrieve relevant passages that answer the query"
 METRICS = ("recall@5", "recall@10", "mrr", "facts in 2000", "facts in 5000")
 
@@ -205,15 +216,21 @@ def encode_queries(model: Model, encoder, texts: Sequence[str]) -> np.ndarray:
 
 def chunk_vectors(model: Model, encoder, strategy: str, chunks: Sequence[Chunk]) -> np.ndarray:
     """Vectors of the sample's chunks, embedding only the parts not yet cached."""
-    out = vectors_path(strategy, model)
+    return embed_chunks(model, encoder, chunks, vectors_path(strategy, model), SAVE_EVERY)
+
+
+def embed_chunks(
+    model: Model, encoder, chunks: Sequence[Chunk], out: Path, save_every: int
+) -> np.ndarray:
+    """Vectors of the chunks in order, cached in parts so an interrupted run resumes."""
     if out.exists():
         return np.load(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     texts = [c.titled for c in chunks]
     parts, start, tokens = [], time.perf_counter(), 0
-    for first in range(0, len(texts), SAVE_EVERY):
+    for first in range(0, len(texts), save_every):
         part = out.with_name(f"{out.stem}.part{first}.npy")
-        batch = slice(first, first + SAVE_EVERY)
+        batch = slice(first, first + save_every)
         if not part.exists():
             if model.provider in ("openai", "voyage"):
                 vectors = encoder.encode(texts[batch], [c.tokens + 20 for c in chunks[batch]])
@@ -224,9 +241,9 @@ def chunk_vectors(model: Model, encoder, strategy: str, chunks: Sequence[Chunk])
             np.save(part, vectors)
             tokens += sum(c.tokens for c in chunks[batch])
             seconds = time.perf_counter() - start
-            done = min(first + SAVE_EVERY, len(texts))
+            done = min(first + save_every, len(texts))
             print(
-                f"{model.name} {strategy}: {done:,} of {len(texts):,} chunks, {seconds:.0f}s, "
+                f"{out.stem}: {done:,} of {len(texts):,} chunks, {seconds:.0f}s, "
                 f"{tokens / seconds:,.0f} tokens/s",
                 flush=True,
             )
@@ -364,6 +381,105 @@ def report() -> None:
             print(f"| {key.removesuffix(' latency')} | {v['p50_ms']:.0f} | {v['p95_ms']:.0f} |")
 
 
+def subset_vectors_path(model: Model) -> Path:
+    name = f"{SUBSET_STRATEGY}--{model.name.split('/')[-1]}.npy"
+    return load_config().paths.cache / "vectors" / name
+
+
+def subset_search(name: str) -> None:
+    """Embed the 50K subset's chunks and rank them for every dev question, timing the search."""
+    from enterprise_qa.dense import top_k
+
+    model = MODELS[name]
+    chunks = load_chunks(SUBSET_STRATEGY)
+    encoder = embedder(model)
+    vectors = embed_chunks(model, encoder, chunks, subset_vectors_path(model), SUBSET_SAVE_EVERY)
+    if len(vectors) != len(chunks):
+        raise SystemExit(f"{len(vectors):,} vectors for {len(chunks):,} chunks")
+    questions = dev_questions()
+    queries = encode_queries(model, encoder, [q.question for q in questions])
+    rankings = []
+    for q, query in zip(questions, queries, strict=True):
+        start = time.perf_counter()
+        rows, _ = top_k(vectors, query, DEPTH)
+        latency = (time.perf_counter() - start) * 1000
+        ids = [chunks[row].chunk_id for row in rows]
+        rankings.append(Ranking(question_id=q.question_id, chunk_ids=ids, latency_ms=latency))
+    save(ranking_path(f"{SUBSET_STRATEGY}--{name}", "dense"), rankings)
+
+
+def subset_report(name: str) -> dict:
+    """The model's dense and fused search against bge-small's on the same chunks (E7)."""
+    questions = dev_questions()
+    base = score_strategy(SUBSET_STRATEGY, questions)  # bm25, dense and fused with bge-small
+    wanted = {d for q in questions for d in q.gold_doc_ids}
+    gold = {c.doc_id: c.text for c in load_chunks("whole") if c.doc_id in wanted}
+    by_id = {c.chunk_id: c for c in load_chunks(SUBSET_STRATEGY)}
+    keyword = load_rankings(SUBSET_STRATEGY, "bm25")
+    dense = load_rankings(f"{SUBSET_STRATEGY}--{name}", "dense")
+    ours: dict[str, dict[str, Scores]] = {"dense": {}, "fused": {}}
+    for q in questions:
+        text = "\n".join(gold[d] for d in q.gold_doc_ids)
+        ids = dense[q.question_id].chunk_ids
+        ours["dense"][q.question_id] = score_ranking(q, ids, by_id, by_id, text)
+        fused = fuse([ids, keyword[q.question_id].chunk_ids])[:DEPTH]
+        ours["fused"][q.question_id] = score_ranking(q, fused, by_id, by_id, text)
+    rows = {
+        "bm25": base["bm25"], "bge-small dense": base["dense"], "bge-small fused": base["fused"],
+        f"{name} dense": ours["dense"], f"{name} fused": ours["fused"],
+    }  # fmt: skip
+    metrics = ("recall@5", "recall@10", "recall@50", "mrr", "facts in 2000", "facts in 5000")
+    print(f"### {len(questions)} dev questions, 50K documents, {SUBSET_STRATEGY}\n")
+    print("| search | " + " | ".join(metrics) + " |\n" + "| --- " * (len(metrics) + 1) + "|")
+    means = {}
+    for label, scores in rows.items():
+        est = bootstrap_means(list(scores.values()), 2_000, 0)
+        means[label] = {m: est[m].mean for m in metrics}
+        print(f"| {label} | " + " | ".join(f"{means[label][m]:.3f}" for m in metrics) + " |")
+    print(f"\n{name} minus bge-small, 95% interval of the paired difference\n")
+    differences = {}
+    for search in ("dense", "fused"):
+        gaps = [{m: ours[search][q][m] - base[search][q][m] for m in metrics} for q in ours[search]]
+        est = bootstrap_means(gaps, 2_000, 0)
+        differences[search] = {m: est[m].model_dump() for m in metrics}
+        cells = [
+            f"{m} {est[m].mean:+.3f} ({est[m].low:+.3f} to {est[m].high:+.3f})"
+            for m in ("recall@10", "facts in 5000")
+        ]
+        print(f"- {search}: " + "; ".join(cells))
+    types = sorted({q.question_type for q in questions})
+    print("\nrecall@10 by question type\n")
+    print("| search | " + " | ".join(types) + " |\n" + "| --- " * (len(types) + 1) + "|")
+    by_type = {}
+    for label, scores in rows.items():
+        by_type[label] = {
+            t: float(np.mean([scores[q.question_id]["recall@10"] for q in questions
+                              if q.question_type == t]))
+            for t in types
+        }  # fmt: skip
+        print(f"| {label} | " + " | ".join(f"{by_type[label][t]:.3f}" for t in types) + " |")
+    times = [r.latency_ms or 0.0 for r in dense.values()]
+    search_ms = {"p50_ms": percentile(times, 50), "p95_ms": percentile(times, 95)}
+    print(
+        f"\nExact search over {len(by_id):,} vectors: P50 {search_ms['p50_ms']:.0f} ms, "
+        f"P95 {search_ms['p95_ms']:.0f} ms (question embedding not included)"
+    )
+    misses = [q for q in questions if ours["fused"][q.question_id]["recall@10"] == 0]
+    print(f"\nFused misses (no gold document in the top 10): {len(misses)}")
+    for q in misses[:8]:
+        print(f"- {q.question_id} ({q.question_type}): {q.question[:110]}")
+    result = {
+        "model": name, "strategy": SUBSET_STRATEGY, "questions": len(questions),
+        "means": means, "differences from bge-small": differences,
+        "recall@10 by type": by_type, "search": search_ms,
+        "fused misses": [q.question_id for q in misses],
+    }  # fmt: skip
+    path = load_config().paths.cache / "metrics" / "embedders-subset" / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
 def main() -> None:
     cli = argparse.ArgumentParser(description="compare embedding models on a sample")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -373,15 +489,22 @@ def main() -> None:
         "--strategies", nargs="+", choices=STRATEGY_CHOICES, default=list(STRATEGY_CHOICES)
     )
     commands.add_parser("report")
+    subset = commands.add_parser("subset", help="embed and search the 50K subset with one model")
+    subset.add_argument("model", choices=MODELS)
     args = cli.parse_args()
+    names = args.models if args.command == "run" else [getattr(args, "model", "bge-small")]
+    if any(MODELS[m].provider != "local" for m in names):
+        from dotenv import load_dotenv
+
+        from enterprise_qa.config import ROOT
+
+        load_dotenv(ROOT / ".env")
     if args.command == "run":
-        if any(MODELS[m].provider != "local" for m in args.models):
-            from dotenv import load_dotenv
-
-            from enterprise_qa.config import ROOT
-
-            load_dotenv(ROOT / ".env")
         run(args.models, args.strategies)
+    elif args.command == "subset":
+        if not ranking_path(f"{SUBSET_STRATEGY}--{args.model}", "dense").exists():
+            subset_search(args.model)
+        subset_report(args.model)
     else:
         report()
 
