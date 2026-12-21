@@ -68,6 +68,14 @@ class Chunking(BaseModel):
     query_prefix: str
 
 
+class Embedding(BaseModel):
+    model: str  # a key of embed_eval.MODELS
+
+
+class Postgres(BaseModel):
+    url: str
+
+
 class Answering(BaseModel):
     model: str
     effort: str
@@ -98,6 +106,8 @@ class Config(BaseModel):
     split: Split
     bm25: Bm25
     chunking: Chunking
+    embedding: Embedding
+    postgres: Postgres
     answering: Answering
     judging: Judging
     prices: dict[str, Price]

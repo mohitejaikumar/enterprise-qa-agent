@@ -1,4 +1,5 @@
-# Local OpenSearch for the BM25 baseline. Reachable from this machine only, so security is off.
+# Local search services, reachable from this machine only, so security is off.
+# OpenSearch: BM25 and k-NN. Postgres with pgvector: compared with OpenSearch at Gate D.
 name: enterprise-qa
 
 services:
@@ -17,6 +18,23 @@ services:
       test: ["CMD-SHELL", "curl -sf 'http://localhost:9200/_cluster/health?wait_for_status=yellow'"]
       interval: 5s
       timeout: 10s
+      retries: 30
+
+  postgres:
+    image: pgvector/pgvector:pg18
+    command: ["postgres", "-c", "shared_buffers=1536MB"]   # holds the HNSW graphs, as OpenSearch does
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust   # bound to 127.0.0.1 only
+      POSTGRES_DB: erb
+    shm_size: 3g   # parallel index builds use shared memory up to maintenance_work_mem
+    ports:
+      - "127.0.0.1:5433:5432"   # 5432 is often taken by a local Postgres
+    volumes:
+      - ./data/postgres:/var/lib/postgresql   # on the Mac's disk; Docker's own disk is 16 GB
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
       retries: 30
 
 volumes:

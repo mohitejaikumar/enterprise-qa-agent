@@ -12,8 +12,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
-import torch
-from sentence_transformers import SentenceTransformer
 
 from enterprise_qa.chunking import STRATEGIES, load_chunks
 from enterprise_qa.config import load_config
@@ -25,6 +23,9 @@ class Embedder:
     """Unit-length vectors, so that a dot product is the cosine similarity."""
 
     def __init__(self, model: str, max_tokens: int | None = None, batch_size: int = 256) -> None:
+        import torch  # imported here so that top_k works without the embeddings group
+        from sentence_transformers import SentenceTransformer
+
         device = "mps" if torch.backends.mps.is_available() else "cpu"
         dtype = torch.float16 if device == "mps" else torch.float32
         self.model = SentenceTransformer(model, device=device, model_kwargs={"dtype": dtype})
