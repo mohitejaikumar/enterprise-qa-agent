@@ -103,6 +103,14 @@ Gates A-G are open until eval numbers exist.
 - **Choice:** Rules per source.
 - **Consequences:** Free and repeatable, and a citation can point at one message or comment. A new source needs a new parser, and a record with an unknown shape falls back to fewer, larger blocks.
 
+## D20. Gate B: chunks of whole messages and sections, up to 400 tokens, title in front (2026-12-21)
+- **Question:** How are documents cut into the pieces that search returns and answers cite?
+- **Options:** Fixed 400-token windows with 60 tokens of overlap; whole blocks joined up to 400 tokens (`blocks-400`); cuts where the topic changes (`semantic-400`); whole documents; smaller chunks (200, or 128 searched with 400-token parents).
+- **Evidence:** E7 and E8, $0. Fixed, blocks and semantic tie (fused recall@10 0.811 / 0.788 / 0.790, intervals about ±3 points). Whole documents lose on answer words in a 5,000-token budget (-6.8 points), also with a model that reads them whole (E8). Chunks of 128 lose 5.5 points of recall@10. Dropping the title loses 5.6 points of answer words.
+- **Choice:** `blocks-400` with the title in front, chosen by the owner on the coding agent's recommendation.
+- **Why:** The numbers tie, so the choice rests on citations (D1, D7): every chunk starts at a message or section boundary and keeps its author, time and headings. Semantic needs an extra embedding pass and can still cut inside a message.
+- **Consequences:** Chunks follow the parsers, so a parser bug changes chunks. The 400-token size comes from bge-small's 512-token input; Gate C may allow larger chunks, to be measured then.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 

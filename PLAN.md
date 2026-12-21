@@ -1,7 +1,7 @@
 # Plan
 
 **Current phase:** 1, ingestion
-**Next gate:** B, chunking
+**Next gate:** C, embedding model
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
@@ -19,8 +19,7 @@
 
 ## Phase 1: Ingestion
 - [x] Parsers for the nine sources, with metadata from the original JSON
-- [ ] **Gate B:** chunking, including "no chunking" as an option
-  - Measured on 2026-12-21 (EVALS E7, E8). Waiting for the owner's choice
+- [x] **Gate B:** chunking, including "no chunking" as an option. `blocks-400` with titles (D20)
 - [ ] **Gate C:** embedding model
 - [ ] **Gate D:** vector store
 
