@@ -76,6 +76,16 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 - **Why the benchmark leaves such fields out:** A language model picked the content fields of each document on its own, told to keep them few when in doubt (`src/utils/field_labeling.py` in their repo). So the same field is text in one call and missing in the next.
 - **Learned:** Say what a loss check compares. The fields are now kept, apart from the searchable text.
 
+### 23. Ties are a result too
+- **What happened:** Fixed windows, whole-message chunks and topic-based chunks scored within 2 points of each other on every search, with intervals of about ±3 points. 282 questions cannot separate them.
+- **Learned:** When the numbers tie, decide on what they do not measure (here, clean citations and the cost of building), and say so.
+
+### 24. Small embedding models can lose badly to keyword search
+- bge-small found a gold document in the top 10 for 0.65 of dev questions, BM25 for 0.80. The questions reuse the documents' own words, and BM25 rewards that. Qwen3 0.6B closed most of the gap on a smaller sample (E8). Fusing a weak search with a strong one can even lower recall@10.
+
+### 25. A title in front of every chunk is cheap and worth it
+- Without the title, chunks lost about 5 points of answer words in the same budget. A Slack message cut away from its thread does not say which channel or incident it belongs to.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget

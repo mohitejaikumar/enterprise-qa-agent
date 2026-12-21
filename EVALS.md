@@ -197,3 +197,46 @@ By what search found (188 questions): all gold documents 101 of 108 correct (94%
 | --- | ---: | ---: | --- |
 | Correctness | 0.580 | 0.575 | 0.510 to 0.645 |
 | Completeness | 0.570 | 0.591 | 0.534 to 0.652 |
+
+### E7. Chunking compared on the 50K subset (2026-12-21, `1b7a937`)
+
+- **Config:** 50,000 documents, 282 dev questions. Seven chunkings, all with the title in front unless marked. Each searched three ways: BM25 (OpenSearch, standard analyzer), dense (BAAI/bge-small-en-v1.5, exact search, 512-token input), and both fused by reciprocal rank (k=60). A document ranks where its best chunk does. Run: `scripts/run_chunking_experiment.sh`.
+- **Budget columns:** the model reads the best chunks (for `child-128`, their 400-token parents) until 5,000 tokens are used. "Facts" is the share of the gold answer's words found in that text, counting only text from gold documents and only words those documents contain. A free stand-in for a judge, not a judge.
+- **Cost:** $0. About 3.5 hours of embedding on the laptop. **Search time** (P50): BM25 19 to 55 ms, exact dense 1 to 11 ms.
+- **Takeaway:** `fixed-400`, `blocks-400` and `semantic-400` cannot be told apart (fused recall@10: fixed beat blocks on 18 questions, blocks beat fixed on 12). Titles matter, chunks of 128 or 200 tokens lose, and bge-small is far below BM25.
+
+| Chunking | Chunks | BM25 recall@10 | Dense recall@10 | Fused recall@10 | Fused recall@50 | Fused facts in 5,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `whole` | 50,000 | 0.812 | 0.610 | 0.807 | 0.921 | 0.702 |
+| `fixed-400` (60 overlap) | 201,799 | 0.801 | 0.658 | 0.811 | 0.910 | 0.770 |
+| `blocks-400` | 207,927 | 0.804 | 0.645 | 0.788 | 0.908 | 0.759 |
+| `semantic-400` | 262,394 | 0.805 | 0.614 | 0.790 | 0.907 | 0.763 |
+| `blocks-200` | 434,177 | 0.790 | 0.637 | 0.775 | 0.890 | 0.742 |
+| `child-128` (parents of 400) | 754,924 | 0.746 | 0.659 | 0.756 | 0.864 | 0.727 |
+| `blocks-400`, no title | 207,927 | 0.797 | 0.615 | 0.769 | 0.886 | 0.715 |
+
+Paired differences from `fixed-400`, fused, 95% intervals: `blocks-400` recall@10 -0.023 (-0.053 to +0.006), facts -0.011 (-0.036 to +0.012); `semantic-400` recall@10 -0.021 (-0.052 to +0.010), facts -0.007 (-0.034 to +0.017); `whole` facts -0.068 (-0.111 to -0.029); `child-128` recall@10 -0.055 (-0.094 to -0.017); no title, facts -0.056 (-0.090 to -0.027).
+
+Fused recall@10 by type (fixed / blocks / semantic): semantic questions 0.587 / 0.493 / 0.547, completeness 0.382 / 0.437 / 0.403, conflicting 0.792 / 0.875 / 0.792; the other types within 0.04. These groups hold 12 to 75 questions, so the gaps are within noise.
+
+**Failure examples** (`blocks-400`, fused):
+- `qst_0043` (basic): p99 latency jump in us-west-2. The gold Slack thread, titled only "eng-runtime", is not in the top 300 chunks.
+- `qst_0178` (semantic): "low bit math", "safest numeric mode"; the pull request says "precision annealing". Rank 123.
+- `qst_0414` (conflicting): OOM or driver stalls in INC-9821. Gold documents at ranks 20 and 72.
+- `qst_0437` (completeness): which team got the most postmortem action items. None of the nine postmortems is retrieved; a counting question is not answered by ranking.
+- `qst_0362` (project): nine gold documents across Confluence, Jira and Slack; two in the top 10, the rest at ranks 27 to 154.
+
+### E8. Whole documents with a model that reads them whole (2026-12-21, `1b7a937`)
+
+- **Config:** 8,000 documents (all 445 dev gold documents plus others from the subset), 282 dev questions, dense only. Qwen/Qwen3-Embedding-0.6B reads up to 8,192 tokens, so nothing is cut off. Run: `scripts/check_long_context.py`. Scores are higher than in E7 because there is less to search; compare rows only with each other.
+- **Cost:** $0, 98 minutes of embedding.
+- **Takeaway:** Whole documents still lose to `blocks-400` when the model reads them whole, so `whole` losing in E7 is not only bge-small's 512-token limit. Qwen is far stronger than bge-small, which matters for Gate C.
+
+| Model | Chunking | Recall@5 | Recall@10 | MRR | Facts in 5,000 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| bge-small (512 tokens) | `whole` | 0.654 | 0.702 | 0.634 | 0.664 |
+| bge-small (512 tokens) | `blocks-400` | 0.688 | 0.734 | 0.667 | 0.702 |
+| Qwen3 0.6B (8,192 tokens) | `whole` | 0.738 | 0.780 | 0.714 | 0.744 |
+| Qwen3 0.6B (8,192 tokens) | `blocks-400` | 0.757 | 0.812 | 0.732 | 0.780 |
+
+`whole` minus `blocks-400` with Qwen: recall@10 -0.032 (-0.064 to -0.000), facts in 5,000 -0.036 (-0.071 to -0.003).
