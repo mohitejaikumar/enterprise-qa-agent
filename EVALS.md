@@ -13,6 +13,7 @@
 | BM25, `blocks-400` (E7) | 0.804 | 0.713 | 0.751 |
 | BM25 + voyage-4-lite fused, `blocks-400` (E10) | 0.865 | 0.784 | 0.852 |
 | Same, through OpenSearch HNSW fp16, ef_search 400 (E12) | 0.864 | 0.775 | 0.853 |
+| Same + Voyage rerank-3-lite on the top 100 (E13) | 0.934 | 0.927 | 0.905 |
 
 On the 188 test questions the last row scores 0.888 recall@10 (BM25 0.834), E12.
 
@@ -407,3 +408,56 @@ Recall@10 by question type (BM25 / dense / fused):
 | miscellaneous | 12 | 0.917 / 0.917 / 1.000 | 8 | 1.000 / 1.000 / 1.000 |
 
 Types with 8-18 questions move by one question at a time, so their differences are noise. As in E6, only totals and types were looked at on test, so no test failures are listed. Dev failures are in E10 and E11.
+
+### E13. Gate E: fusion weights and rerankers on the fused list (2026-12-22, `1f8136a`)
+
+- **Config:** dev only, 282 questions, starting from E12's cached BM25 and HNSW rankings (top 300 each). Fusion: weighted RRF, score = w / (k + BM25 rank) + (1 − w) / (k + dense rank), k in {10, 30, 60, 100}, w in {0.2 … 0.8}; 5-fold cross-validation picks a config on four folds, chosen by recall@10, and scores the fifth. Rerankers: the fused top 50 (or 100) chunks, title in front, scored against the question; the rest stay below in fused order. Voyage `rerank-3-lite` and `rerank-3` (API, truncation on); `Qwen/Qwen3-Reranker-0.6B` and `BAAI/bge-reranker-v2-m3` via sentence-transformers 6.3 `CrossEncoder` on the laptop's GPU (MPS), max 1,024 tokens per pair, default prompts. Rerank latency is one call per question timed from the client, after one untimed warm-up. Run: `python -m enterprise_qa.rerank_eval fusion`, `rerank MODEL --depth N`, `report`.
+- **Cost:** $0. Voyage free tokens: rerank-3-lite 15.6M, rerank-3 5.2M (of 200M each). Local runs: Qwen about 31 minutes, bge about 20 minutes.
+- **Takeaway:** a reranker is the biggest gain since fusion. rerank-3-lite on the top 100 adds 7.0 points of recall@10 and 15 points of MRR over fused search, for about 630 ms per question. rerank-3 is no better than lite and slower. Tuning the fusion weights loses on held-out folds, so plain RRF stays.
+
+Fusion weights, recall@10 (rows k, columns BM25 weight w):
+
+| k | 0.2 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 0.8 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 0.805 | 0.830 | 0.849 | 0.864 | 0.861 | 0.843 | 0.822 |
+| 30 | 0.814 | 0.834 | 0.839 | 0.861 | 0.864 | 0.845 | 0.832 |
+| 60 | 0.822 | 0.842 | 0.849 | **0.864** | 0.862 | 0.853 | 0.838 |
+| 100 | 0.837 | 0.850 | 0.857 | 0.863 | 0.864 | 0.851 | 0.844 |
+
+The folds chose four different configs (k=100 w=0.6, k=60 w=0.5, k=10 w=0.5 twice, k=30 w=0.6). Cross-validated minus plain RRF: recall@10 −0.020 (−0.044 to +0.005), MRR −0.003, facts in 5,000 −0.029 (−0.051 to −0.009). The grid is flat near w=0.5, and picking its peak only fits noise.
+
+Rerankers:
+
+| Run | Recall@5 | Recall@10 | Recall@50 | MRR | Facts in 2,000 | Facts in 5,000 | Rerank P50 ms | P95 | P99 | $ per 1,000 questions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fused (E12) | 0.811 | 0.864 | 0.937 | 0.775 | 0.752 | 0.853 | - | - | - | 0 |
+| **rerank-3-lite, top 100** | **0.904** | **0.934** | **0.961** | **0.927** | **0.874** | **0.905** | 632 | 1,380 | 2,071 | 0.73 |
+| rerank-3-lite, top 50 | 0.890 | 0.915 | 0.937 | 0.918 | 0.865 | 0.891 | 601 | 917 | 1,746 | 0.37 |
+| rerank-3, top 50 | 0.888 | 0.909 | 0.937 | 0.919 | 0.860 | 0.889 | 814 | 2,066 | 3,461 | 0.92 |
+| Qwen3-Reranker-0.6B, top 50 | 0.860 | 0.901 | 0.937 | 0.792 | 0.803 | 0.875 | 5,494 | 6,131 | 7,120 | 0 (laptop) |
+| bge-reranker-v2-m3, top 50 | 0.856 | 0.895 | 0.937 | 0.830 | 0.807 | 0.862 | 3,525 | 4,092 | 4,761 | 0 (laptop) |
+
+Minus fused, 95% interval of the paired difference:
+
+| Run | Recall@10 | MRR | Facts in 5,000 |
+| --- | --- | --- | --- |
+| rerank-3-lite, top 100 | +0.070 (+0.040 to +0.104) | +0.151 (+0.116 to +0.189) | +0.052 (+0.031 to +0.074) |
+| rerank-3-lite, top 50 | +0.051 (+0.023 to +0.080) | +0.143 (+0.109 to +0.179) | +0.039 (+0.023 to +0.056) |
+| rerank-3, top 50 | +0.046 (+0.017 to +0.075) | +0.143 (+0.110 to +0.180) | +0.036 (+0.019 to +0.054) |
+| Qwen3-Reranker-0.6B, top 50 | +0.037 (+0.013 to +0.063) | +0.016 (−0.019 to +0.054) | +0.022 (+0.005 to +0.041) |
+| bge-reranker-v2-m3, top 50 | +0.032 (+0.003 to +0.061) | +0.055 (+0.021 to +0.090) | +0.009 (−0.008 to +0.028) |
+
+Recall@10 by question type (fused → rerank-3-lite top 100): semantic 0.680 → 0.893 (75), conflicting_info 0.792 → 0.958 (12), constrained 0.944 → 1.000 (18), basic 0.981 → 0.990 (105), project_related 0.854 → 0.857 (24), completeness 0.546 → 0.528 (12); intra_document_reasoning and miscellaneous stay at 1.000.
+
+Notes:
+- Qwen3's MRR gain (+0.016) is far below what its model card suggests against bge. The setup (sentence-transformers' default prompt, 1,024-token cap) was not checked against the card's own transformers code, so this may understate it.
+- Local times are on a laptop GPU with batches of 10; a server GPU would be much faster. On a CPU-only host they would be slower.
+- Voyage times include the network round trip from the laptop.
+
+**Failure examples** (rerank-3-lite top 100 pushed a gold document out of the fused top 10 in 14 questions; four of the five shown are project_related, multi-part questions):
+- `qst_0356` (project_related, 4 gold documents): asks for an incident's type, owner and fix targets. The incident ticket and the SLA matrix rank 1 and 2 and the taxonomy page 10, but the email thread on the owner-mapping dispute falls from fused rank 5 to 13: each chunk is scored against the whole question, so documents that answer one part score below near-duplicates of the main incident.
+- `qst_0341` (project_related): the 429 ticket stays first, but the SLO policy page, which answers only the "verify SLOs" part, falls from 8 to 18 behind Slack threads about the same incident.
+- `qst_0256` (semantic): the gold ticket falls from 4 to 37. The three tickets ranked above it describe the same symptom (pinned sessions falling back to a cheaper build during a canary) with different causes; the dataset plants such near-duplicates, and the reranker preferred their wording.
+- `qst_0357`, `qst_0365` (project_related): gold documents drop just out of the top 10 (8 → 14, 7 → 15).
+
+Splitting multi-part questions into sub-questions (option D, query rewriting) is the obvious next experiment for these.
