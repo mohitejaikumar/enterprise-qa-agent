@@ -44,6 +44,11 @@ def cache() -> Path:
     return load_config().paths.cache / "stack"
 
 
+def runs_dir(chunks: str = SUBSET_STRATEGY) -> Path:
+    """Rankings of the chosen chunks sit at the top; other chunk sets get a folder each."""
+    return cache() if chunks == SUBSET_STRATEGY else cache() / chunks
+
+
 def split_questions(split: str) -> list[Question]:
     """Questions of one split that have gold documents."""
     ids = set(json.loads((load_config().paths.eval_sets / "split.json").read_text())[split])
@@ -69,12 +74,12 @@ def question_vectors(split: str, questions: Sequence[Question]) -> np.ndarray:
     return vectors
 
 
-def keyword_index(client, chunks) -> str:
+def keyword_index(client, chunks, name: str = SUBSET_STRATEGY) -> str:
     """The BM25 index of Gate B, rebuilt only if it is missing or out of step with the chunks."""
-    index = f"chunks-{SUBSET_STRATEGY}"
+    index = f"chunks-{name}"
     if client.indices.exists(index=index) and client.count(index=index)["count"] == len(chunks):
         return index
-    return index_chunks(client, index, chunks, STRATEGIES[SUBSET_STRATEGY].titled)
+    return index_chunks(client, index, chunks, STRATEGIES[name].titled)
 
 
 def timed(questions: Sequence[Question], search: Callable[[int], list[str]]) -> list[Ranking]:
@@ -89,13 +94,15 @@ def timed(questions: Sequence[Question], search: Callable[[int], list[str]]) -> 
     return rankings
 
 
-def run(split: str) -> None:
+def run(split: str, name: str = SUBSET_STRATEGY) -> None:
     questions = split_questions(split)
-    chunks = load_chunks(SUBSET_STRATEGY)
+    chunks = load_chunks(name)
     queries = question_vectors(split, questions)
     client = connect()
-    keyword = keyword_index(client, chunks)
-    vector = f"vectors-{SUBSET_STRATEGY}-{PRECISION}"
+    keyword = keyword_index(client, chunks, name)
+    vector = f"vectors-{name}-{PRECISION}"
+    if not client.indices.exists(index=vector):
+        raise SystemExit(f"{vector} is missing: run `stack_eval build --chunks {name}` first")
     client.transport.perform_request("GET", f"/_plugins/_knn/warmup/{vector}")
 
     def bm25(i: int) -> list[str]:
@@ -111,7 +118,7 @@ def run(split: str) -> None:
         body = {"size": DEPTH, "_source": False, "query": {"knn": {"embedding": knn}}}
         return [h["_id"] for h in client.search(index=vector, body=body)["hits"]["hits"]]
 
-    out = cache()
+    out = runs_dir(name)
     out.mkdir(parents=True, exist_ok=True)
     for name, search in (("bm25", bm25), ("dense", dense)):
         rankings = timed(questions, search)
@@ -122,14 +129,25 @@ def run(split: str) -> None:
         print(f"{split} {name}: {len(rankings)} questions", flush=True)
 
 
-def load(split: str, search: str) -> dict[str, Ranking]:
+def build(name: str) -> None:
+    """Vectors for a chunk set, reusing those of unchanged chunks, loaded into an fp16 index."""
+    from enterprise_qa.embed_eval import strategy_vectors
+    from enterprise_qa.store_eval import chunk_sources, load_opensearch
+
+    chunks = load_chunks(name)
+    vectors = strategy_vectors(name)
+    stats = load_opensearch(chunks, chunk_sources(chunks), vectors, name, (PRECISION,))
+    print(f"{name}: {stats}")
+
+
+def load(split: str, search: str, name: str = SUBSET_STRATEGY) -> dict[str, Ranking]:
     if search == "fused":
-        both = [load(split, s) for s in ("bm25", "dense")]
+        both = [load(split, s, name) for s in ("bm25", "dense")]
         return {
             q: Ranking(question_id=q, chunk_ids=fuse([r[q].chunk_ids for r in both])[:DEPTH])
             for q in both[0]
         }
-    lines = (cache() / f"{split}-{search}.jsonl").read_text().splitlines()
+    lines = (runs_dir(name) / f"{split}-{search}.jsonl").read_text().splitlines()
     return {r.question_id: r for r in map(Ranking.model_validate_json, lines)}
 
 
@@ -222,10 +240,15 @@ def main() -> None:
     commands = cli.add_subparsers(dest="command", required=True)
     go = commands.add_parser("run", help="search every question of the split in OpenSearch")
     go.add_argument("--split", choices=SPLITS, required=True)
+    go.add_argument("--chunks", default=SUBSET_STRATEGY, choices=sorted(STRATEGIES))
+    make = commands.add_parser("build", help="embed a chunk set and load its vector index")
+    make.add_argument("--chunks", required=True, choices=sorted(STRATEGIES))
     commands.add_parser("report", help="score the splits that were run and print the tables")
     args = cli.parse_args()
     if args.command == "run":
-        run(args.split)
+        run(args.split, args.chunks)
+    elif args.command == "build":
+        build(args.chunks)
     else:
         report()
 

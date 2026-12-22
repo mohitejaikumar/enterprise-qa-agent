@@ -61,6 +61,7 @@ class Strategy:
     overlap: int = 0  # tokens repeated from the chunk before
     parent: int | None = None  # size of the block-aware chunk shown to the model
     titled: bool = True  # whether the title is searched with the chunk
+    extras: bool = False  # whether useful fields the benchmark does not search are added
 
 
 STRATEGIES = {
@@ -72,6 +73,8 @@ STRATEGIES = {
     "semantic-400": Strategy("semantic"),
     "child-128": Strategy("blocks", size=128, parent=400),
     "blocks-400-untitled": Strategy("blocks", titled=False),
+    "blocks-400-extras": Strategy("blocks", extras=True),  # Phase 2: extra_blocks searched too
+    "whole-extras": Strategy("whole", extras=True),  # gold text when extras are compared
 }
 
 
@@ -232,14 +235,16 @@ def chunk_document(
             parent_id=parent_id,
         )
 
+    # extra blocks go last, so the chunks before them keep their ids and text
+    blocks = (*doc.blocks, *doc.extra_blocks) if strategy.extras else doc.blocks
     if strategy.method == "blocks":
         if strategy.parent is None:
             packs = pack_blocks(
-                fit_blocks(doc.blocks, strategy.size, tokenize), strategy.size, tokenize
+                fit_blocks(blocks, strategy.size, tokenize), strategy.size, tokenize
             )
             return [chunk(render_blocks(pack), n) for n, pack in enumerate(packs)]
         parents = pack_blocks(
-            fit_blocks(doc.blocks, strategy.parent, tokenize), strategy.parent, tokenize
+            fit_blocks(blocks, strategy.parent, tokenize), strategy.parent, tokenize
         )
         children: list[Chunk] = []
         for n, parent in enumerate(parents):
@@ -248,8 +253,10 @@ def chunk_document(
                 children.append(chunk(render_blocks(pack), len(children), f"{doc.doc_id}#{n}"))
         return children
 
+    if strategy.extras and strategy.method not in ("blocks", "whole"):
+        raise ValueError("extra blocks are only added to block-aware or whole chunks")
     if strategy.method == "whole":
-        texts = [doc.text]
+        texts = [render_blocks(blocks)]
     elif strategy.method == "fixed":
         texts = windows(doc.text, strategy.size, strategy.overlap, tokenize)
     else:

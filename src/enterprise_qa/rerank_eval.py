@@ -62,14 +62,14 @@ def metrics_path(name: str) -> Path:
 class Scorer:
     """Scores rankings of the dev questions; loads chunks and gold texts once."""
 
-    def __init__(self) -> None:
+    def __init__(self, chunks: str = SUBSET_STRATEGY, gold_from: str = "whole") -> None:
         self.questions = split_questions(SPLIT)
         wanted = {d for q in self.questions for d in q.gold_doc_ids}
-        gold = {c.doc_id: c.text for c in load_chunks("whole") if c.doc_id in wanted}
+        gold = {c.doc_id: c.text for c in load_chunks(gold_from) if c.doc_id in wanted}
         self.gold = {
             q.question_id: "\n".join(gold[d] for d in q.gold_doc_ids) for q in self.questions
         }
-        self.chunks: dict[str, Chunk] = {c.chunk_id: c for c in load_chunks(SUBSET_STRATEGY)}
+        self.chunks: dict[str, Chunk] = {c.chunk_id: c for c in load_chunks(chunks)}
 
     def score(self, rankings: Mapping[str, Sequence[str]]) -> dict[str, Scores]:
         return {
@@ -259,15 +259,16 @@ def reranker(name: str) -> Callable[[str, Sequence[str]], list[float]]:
     return VoyageReranker(model) if kind == "voyage" else LocalReranker(model)
 
 
-def run_path(name: str, depth: int) -> Path:
-    return cache() / f"{SPLIT}-{name}-top{depth}.jsonl"
+def run_path(name: str, depth: int, chunks: str = SUBSET_STRATEGY) -> Path:
+    folder = cache() if chunks == SUBSET_STRATEGY else cache() / chunks
+    return folder / f"{SPLIT}-{name}-top{depth}.jsonl"
 
 
-def rerank(name: str, depth: int) -> None:
+def rerank(name: str, depth: int, chunk_set: str = SUBSET_STRATEGY) -> None:
     questions = split_questions(SPLIT)
-    chunks = {c.chunk_id: c for c in load_chunks(SUBSET_STRATEGY)}
-    fused = load(SPLIT, "fused")
-    path = run_path(name, depth)
+    chunks = {c.chunk_id: c for c in load_chunks(chunk_set)}
+    fused = load(SPLIT, "fused", chunk_set)
+    path = run_path(name, depth, chunk_set)
     path.parent.mkdir(parents=True, exist_ok=True)
     done = (
         {json.loads(line)["question_id"] for line in path.read_text().splitlines()}
@@ -411,6 +412,84 @@ def failures(
     return out
 
 
+def compare(variant: str, gold_from: str, model: str, depth: int) -> dict:
+    """The variant chunk set against the chosen one, before and after reranking.
+
+    Facts are counted against `gold_from`, the whole documents including any text the variant
+    adds, for both rows, so text found only in the variant can count.
+    """
+    base_scorer = Scorer(SUBSET_STRATEGY, gold_from)
+    var_scorer = Scorer(variant, gold_from)
+    base_text = {c.chunk_id: c.text for c in base_scorer.chunks.values()}
+    changed = {c.doc_id for c in var_scorer.chunks.values() if base_text.get(c.chunk_id) != c.text}
+    questions = base_scorer.questions
+    touched = [q.question_id for q in questions if set(q.gold_doc_ids) & changed]
+    rows: dict[str, dict[str, Scores]] = {}
+    rankings: dict[str, Mapping[str, Sequence[str]]] = {}
+    for label, scorer, chunks in (
+        ("chosen", base_scorer, SUBSET_STRATEGY),
+        ("variant", var_scorer, variant),
+    ):
+        fused = {q: r.chunk_ids for q, r in load(SPLIT, "fused", chunks).items()}
+        reranked, _, _ = load_run(run_path(model, depth, chunks))
+        for stage, ranking in (("fused", fused), (f"{model} top{depth}", reranked)):
+            rows[f"{label}, {stage}"] = scorer.score(ranking)
+            rankings[f"{label}, {stage}"] = ranking
+    result: dict = {
+        "questions": len(questions),
+        "touched": len(touched),
+        "changed docs": len(changed),
+        "rows": {},
+    }
+    for subset_name, ids in (("all", [q.question_id for q in questions]), ("touched", touched)):
+        print(
+            f"\n### {subset_name} dev questions ({len(ids)}), facts counted against {gold_from}\n"
+        )
+        print("| run | " + " | ".join(METRICS) + " |\n" + "| --- " * (len(METRICS) + 1) + "|")
+        for name, r in rows.items():
+            print(f"| {name} | " + " | ".join(f"{mean(r, m, ids):.3f}" for m in METRICS) + " |")
+        print("\nvariant minus chosen (95% interval of the paired difference)\n")
+        print("| stage | recall@10 | mrr | facts in 5000 |\n| --- | --- | --- | --- |")
+        diffs = {}
+        for stage in ("fused", f"{model} top{depth}"):
+            var_rows = {q: rows[f"variant, {stage}"][q] for q in ids}
+            base_rows = {q: rows[f"chosen, {stage}"][q] for q in ids}
+            d = paired(var_rows, base_rows)
+            diffs[stage] = d
+            print(
+                f"| {stage} | "
+                + " | ".join(interval(d[m]) for m in ("recall@10", "mrr", "facts in 5000"))
+                + " |"
+            )
+        result["rows"][subset_name] = {
+            "means": {n: {m: mean(r, m, ids) for m in METRICS} for n, r in rows.items()},
+            "variant minus chosen": diffs,
+        }
+    stage = f"{model} top{depth}"
+    moves = []
+    for q in questions:
+        if q.question_id not in touched:
+            continue
+        before = doc_ranks(rankings[f"chosen, {stage}"][q.question_id], base_scorer.chunks)
+        after = doc_ranks(rankings[f"variant, {stage}"][q.question_id], var_scorer.chunks)
+        for doc in q.gold_doc_ids:
+            if doc in changed:
+                was, now = before.get(doc), after.get(doc)
+                gain = (now or 999) - (was or 999)
+                moves.append((gain, q.question_id, q.question_type, doc, was, now))
+    moves.sort()
+    print(f"\ngold documents that gained text, rank after {stage}: chosen -> variant\n")
+    for label, chosen in (("most improved", moves[:5]), ("most worsened", moves[::-1][:5])):
+        print(f"{label}:")
+        for _, qid, qtype, doc, was, now in chosen:
+            print(f"  - `{qid}` ({qtype}): `{doc}` {was} -> {now}")
+    result["moves"] = [m[1:] for m in moves]
+    path = metrics_path(f"compare-{variant}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result, indent=2, default=str) + "\n")
+    return result
+
+
 def main() -> None:
     cli = argparse.ArgumentParser(description="Gate E: fusion weights and rerankers on dev")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -418,12 +497,22 @@ def main() -> None:
     go = commands.add_parser("rerank", help="rerank the fused top chunks of every dev question")
     go.add_argument("model", choices=sorted(RERANKERS))
     go.add_argument("--depth", type=int, default=50)
+    go.add_argument("--chunks", default=SUBSET_STRATEGY)
     commands.add_parser("report")
+    cmp = commands.add_parser(
+        "compare", help="a chunk set against the chosen one, fused and reranked"
+    )
+    cmp.add_argument("--chunks", required=True)
+    cmp.add_argument("--gold", default="whole-extras", help="chunk set holding each whole document")
+    cmp.add_argument("--model", default="rerank-3-lite", choices=sorted(RERANKERS))
+    cmp.add_argument("--depth", type=int, default=100)
     args = cli.parse_args()
     if args.command == "fusion":
         fusion()
     elif args.command == "rerank":
-        rerank(args.model, args.depth)
+        rerank(args.model, args.depth, args.chunks)
+    elif args.command == "compare":
+        compare(args.chunks, args.gold, args.model, args.depth)
     else:
         report()
 

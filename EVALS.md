@@ -461,3 +461,31 @@ Notes:
 - `qst_0357`, `qst_0365` (project_related): gold documents drop just out of the top 10 (8 → 14, 7 → 15).
 
 Splitting multi-part questions into sub-questions (option D, query rewriting) is the obvious next experiment for these.
+
+### E14. `extra_blocks` in searchable text (2026-12-22, `48a42e1` + chunk-set options)
+
+- **Config:** `blocks-400-extras`: `blocks-400` plus each document's `extra_blocks` (fields the benchmark does not search, such as call action items and pull request commits; D19 Minor), appended after the normal blocks so earlier chunks keep their ids and text. In the 50K subset 2,967 documents gain text: 2,338 chunks change and 1,228 are new (209,155 against 207,927). Only those 3,566 were embedded; the rest reuse E10's vectors. Same stack as E12 + E13: BM25 and HNSW fp16 top 300 in OpenSearch, plain RRF, rerank-3-lite on the top 100. Dev only. "Facts" are counted against whole documents *with* their extra text (`whole-extras`) for both rows, so words found only in the extra text can count; this moves the chosen rows by at most 0.001 from E13. 64 dev questions have a gold document that gained text. Run: `chunking build blocks-400-extras whole-extras`, `stack_eval build --chunks blocks-400-extras`, `stack_eval run --split dev --chunks …`, `rerank_eval rerank rerank-3-lite --depth 100 --chunks …`, `rerank_eval compare --chunks blocks-400-extras`.
+- **Cost:** $0 (about 1M voyage-4-lite tokens and 10M rerank-3-lite tokens, both free).
+- **Takeaway:** no change in finding documents (recall@10 identical after reranking), and a small gain in answer words for the questions it touches: +1.1 points of facts in 5,000 after reranking (+0.1 to +2.5). The gold documents were already found through their main text; the extra fields add some of the answer's words to what the model reads.
+
+| Run | Questions | Recall@10 | Recall@50 | MRR | Facts in 2,000 | Facts in 5,000 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| chosen, reranked | all 282 | 0.934 | 0.961 | 0.927 | 0.873 | 0.904 |
+| with extras, reranked | all 282 | 0.934 | 0.962 | 0.927 | 0.875 | 0.906 |
+| chosen, reranked | 64 touched | 0.903 | 0.941 | 0.916 | 0.860 | 0.901 |
+| with extras, reranked | 64 touched | 0.903 | 0.943 | 0.918 | 0.872 | 0.912 |
+
+With extras minus chosen (95% interval of the paired difference):
+
+| Stage | Questions | Recall@10 | MRR | Facts in 5,000 |
+| --- | --- | --- | --- | --- |
+| fused | all | +0.002 (−0.004 to +0.011) | −0.001 (−0.011 to +0.007) | −0.001 (−0.006 to +0.002) |
+| reranked | all | +0.000 | +0.001 (+0.000 to +0.002) | +0.002 (−0.000 to +0.006) |
+| fused | touched | +0.000 | +0.000 | +0.005 (+0.001 to +0.011) |
+| reranked | touched | +0.000 | +0.003 (+0.000 to +0.008) | +0.011 (+0.001 to +0.025) |
+
+**Examples** (rank of a gold document that gained text, after reranking, chosen → with extras):
+- `qst_0450` (completeness, 13 gold documents): one rises from 103 to 14 and another enters the top 300 at 106; four others drop by one place each as it moves past them. The only question where ranks move by more than 4.
+- `qst_0362` (project_related): 36 → 32. `qst_0247` (semantic): 3 → 2.
+- `qst_0366` (project_related): 17 → 18, the largest drop outside `qst_0450`.
+Almost every other touched gold document keeps its rank.

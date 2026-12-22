@@ -101,8 +101,8 @@ def question_sources(questions: Sequence[Question], chunks, sources) -> list[str
 # ---------------------------------------------------------------- OpenSearch
 
 
-def opensearch_index(precision: str) -> str:
-    return f"vectors-{SUBSET_STRATEGY}-{precision}"
+def opensearch_index(precision: str, strategy: str = SUBSET_STRATEGY) -> str:
+    return f"vectors-{strategy}-{precision}"
 
 
 def opensearch_body(precision: str) -> dict:
@@ -136,15 +136,17 @@ def opensearch_body(precision: str) -> dict:
     }
 
 
-def load_opensearch(chunks, sources, vectors) -> dict:
+def load_opensearch(
+    chunks, sources, vectors, strategy: str = SUBSET_STRATEGY, precisions=PRECISIONS
+) -> dict:
     from opensearchpy.helpers import streaming_bulk
 
     from enterprise_qa.bm25 import connect
 
     client = connect()
     out = {}
-    for precision in PRECISIONS:
-        index = opensearch_index(precision)
+    for precision in precisions:
+        index = opensearch_index(precision, strategy)
         client.indices.delete(index=index, ignore_unavailable=True)
         client.indices.create(index=index, body=opensearch_body(precision))
         start = time.perf_counter()

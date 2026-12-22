@@ -386,6 +386,40 @@ def subset_vectors_path(model: Model) -> Path:
     return load_config().paths.cache / "vectors" / name
 
 
+def strategy_vectors(strategy: str) -> np.ndarray:
+    """Vectors of another chunk set of the subset, with the configured model.
+
+    Chunks whose id and text match the chosen chunks reuse their vectors; only the rest are
+    embedded, so a variant that changes a few thousand chunks costs a few thousand.
+    """
+    from dotenv import load_dotenv
+
+    from enterprise_qa.config import ROOT
+
+    model = MODELS[load_config().embedding.model]
+    out = subset_vectors_path(model).with_name(f"{strategy}--{model.name}.npy")
+    if out.exists():
+        return np.load(out)
+    base = load_chunks(SUBSET_STRATEGY)
+    base_vectors = np.load(subset_vectors_path(model))
+    known = {c.chunk_id: (c.text, row) for row, c in enumerate(base)}
+    chunks = load_chunks(strategy)
+    rows = [known.get(c.chunk_id, ("", -1)) for c in chunks]
+    reuse = [row if text == c.text else -1 for (text, row), c in zip(rows, chunks, strict=True)]
+    missing = [c for c, row in zip(chunks, reuse, strict=True) if row < 0]
+    print(f"{strategy}: reusing {len(chunks) - len(missing):,} vectors, embedding {len(missing):,}")
+    load_dotenv(ROOT / ".env")
+    fresh = embed_chunks(
+        model, embedder(model), missing, out.with_name(f"{out.stem}.new.npy"), SUBSET_SAVE_EVERY
+    )
+    vectors = np.empty((len(chunks), base_vectors.shape[1]), dtype=np.float32)
+    fresh_rows = iter(range(len(missing)))
+    for i, row in enumerate(reuse):
+        vectors[i] = base_vectors[row] if row >= 0 else fresh[next(fresh_rows)]
+    np.save(out, vectors)
+    return vectors
+
+
 def subset_search(name: str) -> None:
     """Embed the 50K subset's chunks and rank them for every dev question, timing the search."""
     from enterprise_qa.dense import top_k
