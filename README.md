@@ -4,7 +4,7 @@ Ask a question about a company's internal knowledge and get an answer whose sent
 
 The company is simulated: [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) has 511,962 documents from nine tools (Slack, Gmail, Jira, Confluence and others) and 500 questions with reference answers.
 
-**Status:** Phase 1 of 4 done. The baseline, the evaluation harness and ingestion (parsing, chunking, embeddings, vector store) are done. Hybrid search with a reranker, enforced citations, the web app and latency tests come next; see `PLAN.md`.
+**Status:** Phase 2 of 4 in progress. The baseline, the evaluation harness, ingestion (parsing, chunking, embeddings, vector store) and the retrieval stack (hybrid search plus a reranker) are done. Extra fields in search, the full-corpus run, enforced citations, the web app and latency tests come next; see `PLAN.md`.
 
 ## How it works today
 
@@ -56,9 +56,18 @@ Chunks of whole messages and sections up to 400 tokens (D20), voyage-4-lite vect
 | --- | ---: | ---: | ---: | ---: | ---: |
 | BM25 | 0.804 | 0.834 | 0.737 | 0.772 | 36 ms |
 | voyage-4-lite alone | 0.783 | 0.802 | 0.710 | 0.762 | 18 ms |
-| **Fused** | **0.864** | **0.888** | **0.805** | **0.846** | 51 ms |
+| Fused | 0.864 | 0.888 | 0.805 | 0.846 | 51 ms |
 
-Latency is the two server searches from the laptop, without the ~350 ms call that embeds the question (E12). How the choices were made, and what lost, is in `DECISIONS.md` D19-D22 and `EVALS.md` E7-E12.
+Latency is the two server searches from the laptop, without the ~350 ms call that embeds the question (E12).
+
+### Phase 2: a reranker on the fused list (dev only so far)
+
+| Search, 50K subset, 282 dev questions | Recall@10 | MRR | Answer words in 5,000 tokens | Added P50 / P99 |
+| --- | ---: | ---: | ---: | ---: |
+| Fused (above) | 0.864 | 0.775 | 0.853 | – |
+| **Fused, then Voyage rerank-3-lite on the top 100** (D23) | **0.934** | **0.927** | **0.905** | 632 ms / 2.1 s |
+
+Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). The test split is run at the end of Phase 2. How the choices were made, and what lost, is in `DECISIONS.md` D19-D22 and `EVALS.md` E7-E12.
 
 ## What we learned so far
 

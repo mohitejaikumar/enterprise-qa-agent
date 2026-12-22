@@ -101,6 +101,15 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 30. The question's embedding call costs more than both searches
 - Through the server, k-NN takes 15 ms at P50 and BM25 (top 300) 29-37 ms, but embedding the question at Voyage takes about 350 ms (E9, E12). The vector store choice moved latency by a millisecond; the network call to the embedding model moves it by a third of a second. Gate G should look at caching question vectors or a local query model before tuning the index.
 
+### 31. Tuning fusion weights fitted noise
+- Weighted RRF over 28 settings peaked at exactly plain RRF's recall@10 (0.864). With 5-fold cross-validation, the folds picked four different settings and scored 0.020 lower on the questions they had not seen. A flat grid with a peak at the default is a sign to stop tuning. Without the held-out folds, the best grid cell would have looked like a free gain (E13).
+
+### 32. The reranker moved the right document to the top, not only into the top 10
+- Voyage rerank-3-lite on the fused top 100 raised recall@10 by 7 points but MRR by 15 (0.775 to 0.927), and semantic questions from 0.680 to 0.893. The bigger rerank-3 was no better and slower, and two open rerankers on the laptop GPU were weaker and took 3.5-5.5 s per question. A cross-encoder reads the question and the chunk together, so it catches rewording that both searches miss (E13).
+
+### 33. A reranker scores each chunk against the whole question
+- It pushed a gold document out of the top 10 in 14 dev questions, mostly multi-part ones: a document that answers one part (an SLO policy, an owner mapping) ranks below near-duplicates of the main incident that match more of the question. Splitting such questions into parts is the next thing to try. The dataset's planted near-duplicates also fool it (`qst_0256`: gold from 4 to 37) (E13).
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
@@ -121,6 +130,8 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 | --- | --- | --- | --- |
 | Our own judge (D15) | RAGAS, DeepEval, TruLens | A score per citation, half-price batch, visible errors | Time, and we own the bugs |
 | Anthropic answers, OpenAI judges (D6) | One provider | Less risk of a judge favouring its own family | Two keys and two budgets |
+| OpenSearch k-NN for vectors (D22) | pgvector, Qdrant | BM25, vectors and filters in one service; recall holds under filters | A JVM to feed; slow JSON loading |
+| Rerank the fused top 100 with rerank-3-lite (D23) | No reranker, top 50, a local model | +7 points recall@10, +15 MRR | About 0.6 s per question, P99 2.1 s, another dependency on Voyage |
 | A 50K subset for experiments (D2) | All 512K documents each time | Cheap, fast comparisons | Scores that are too optimistic; the winner is re-run on everything |
 | 300 dev / 200 test (D4) | More dev questions | An honest final number | Wider error bars on both |
 | 30 hand labels (D11) | 100 or more | Feasible for one person | Cannot separate judges that are 1 or 2 answers apart |
