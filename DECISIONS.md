@@ -134,6 +134,27 @@ Gates A-G are open until eval numbers exist.
   - voyage-4 is better used alone (+2 points dense recall), so if fusion is dropped later this choice is worth revisiting.
 - **Consequences:** Gate D stores 1024-number vectors (~850 MB for the 208K chunks of 50K documents in float32). The 50K run is logged in E10 and checked against bge-small in E7.
 
+## D22. Gate D: OpenSearch k-NN holds the vectors, HNSW in fp16 (2026-12-22)
+- **Question:** Where do the chunk vectors live, and how are they searched? It sets query latency, memory on a small host, how filters by source or date behave, and how many services we run.
+- **Options:** (E11, 207,927 voyage-4-lite vectors, 282 dev questions, HNSW M=16, ef_construction=128)
+
+| Store | Overlap@10, no filter | P95, no filter | Overlap@10 / P95, one source | Graph in memory | BM25 in the same store | Services to run |
+|---|---:|---:|---|---:|---|---:|
+| exact search (numpy) | 1.000 | 6.5 ms | 1.000 / 15.4 ms | 850 MB, all vectors | no | 1 + BM25 |
+| **OpenSearch fp16, ef_search 400** | 0.995 | 9.7 ms | **0.988 / 10.2 ms** | 436 MB | yes, already used | **1** |
+| pgvector fp16 (`halfvec`), ef_search 400 | 0.995 | 10.9 ms | 0.998 / 102.7 ms | 541 MB | no (Postgres text search is not BM25) | 2 |
+| Qdrant, LanceDB | not measured | | | | partly | 2 |
+
+- **Evidence:** E11, $0. Without filters the two stores tie in fp16. fp16 changes no metric against fp32 and halves the graph. ef_search 400 against 200: overlap@10 +0.010, fused recall@10 0.857 against 0.847 (exact 0.859), P95 +0.8 ms. With a one-source filter pgvector needs ef_search 400 to match OpenSearch and is then 10 times slower at P95.
+- **Choice:** OpenSearch k-NN with faiss HNSW, fp16 (`encoder sq`, 16 bits), M=16, ef_construction=128, ef_search=400, chosen by the owner on the coding agent's recommendation.
+- **Why:** BM25 already runs in OpenSearch, so keyword and meaning search, filters and fusion live in one service and one query. It keeps recall under filters (it filters while walking the graph), which Phase 2's source and date filters and Phase 4's permission filters need.
+- **Not tuned:** M and ef_construction are the defaults (16) or just above them (128 against 100 and 64). They were not swept, because ef_search 400 already matches exact search within 0.002 of fused recall. Raising them means a rebuild of about 4 minutes on the subset.
+- **Trade-offs accepted:**
+  - OpenSearch is a JVM with a 2 GB heap; it was once killed for memory in Docker's 8 GB. A cheap host must give it about 3 GB plus the graph.
+  - Loading through JSON bulk is 13 times slower than Postgres's binary COPY (258 s against 19 s for the subset), and the force-merge takes about 4 minutes. On the full corpus (about 2.1M chunks, about 4.4 GB of fp16 graph) loading is estimated at about 45 minutes; not measured.
+  - Approximate search loses a chunk now and then: in 4 dev questions exact search ranked a gold chunk first and HNSW's top 100 missed it (E11, at ef_search 200). Of the three listed there, fusion with BM25 still finds the document in two; `qst_0145` loses it.
+- **Consequences:** Gate E fuses inside OpenSearch or in Python on two OpenSearch queries; to be decided there. The Postgres container and the `chunks` table are kept only to reproduce E11.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
