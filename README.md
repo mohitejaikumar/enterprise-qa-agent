@@ -4,7 +4,7 @@ Ask a question about a company's internal knowledge and get an answer whose sent
 
 The company is simulated: [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) has 511,962 documents from nine tools (Slack, Gmail, Jira, Confluence and others) and 500 questions with reference answers.
 
-**Status:** Phase 0 of 4. The baseline and the evaluation harness are done. Better search, enforced citations, the web app and latency tests come next; see `PLAN.md`.
+**Status:** Phase 1 of 4 done. The baseline, the evaluation harness and ingestion (parsing, chunking, embeddings, vector store) are done. Hybrid search with a reranker, enforced citations, the web app and latency tests come next; see `PLAN.md`.
 
 ## How it works today
 
@@ -48,10 +48,24 @@ A second judge, GPT-5.4, scores the same test answers 0.575 on correctness and 0
 
 BM25 document recall@10 over all 470 labelled questions is 68.4%, the same as the paper reports.
 
+### Phase 1: search on the 50K-document subset
+
+Chunks of whole messages and sections up to 400 tokens (D20), voyage-4-lite vectors (D21) in OpenSearch HNSW, fp16 (D22), fused with BM25 by reciprocal rank. The subset is easier than the full corpus, so compare rows with each other, not with the table above.
+
+| Search, 50K subset | Recall@10 dev | Recall@10 test | MRR test | Answer words in 5,000 tokens, test | P95 test |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BM25 | 0.804 | 0.834 | 0.737 | 0.772 | 36 ms |
+| voyage-4-lite alone | 0.783 | 0.802 | 0.710 | 0.762 | 18 ms |
+| **Fused** | **0.864** | **0.888** | **0.805** | **0.846** | 51 ms |
+
+Latency is the two server searches from the laptop, without the ~350 ms call that embeds the question (E12). How the choices were made, and what lost, is in `DECISIONS.md` D19-D22 and `EVALS.md` E7-E12.
+
 ## What we learned so far
 
 - **Search is the bottleneck.** With every needed document in the top 5, 97% of answers are right. With none, 2%. A bigger answering model would not help much.
 - **An answer can be cited, faithful and wrong.** If search returns the wrong document, the answer can quote it perfectly. Citation metrics only mean something next to correctness.
+- **Keyword and meaning search miss different questions.** Fusing them adds 5-6 points of recall@10 on dev and test, mostly on questions that reword the document (0.54 to 0.74 on test). Fusing with a weak embedding model made things worse.
+- **Approximate search can drop the best chunk, not only near-ties.** At ef_search 200, HNSW missed 4 gold chunks that exact search ranked first; ef_search 400 brought top-10 overlap with exact search to 99.5% for under 1 ms more.
 - **98% agreement with a human hid a weak judge.** Nearly all labelled citations were right, so agreement could not show that the judge missed 37% of the wrong ones. Errors we planted on purpose did. After a prompt fix it caught 47 of 50 fresh ones.
 
 More in `LEARNINGS.md`.
@@ -66,6 +80,12 @@ docker compose up -d
 uv run python -m enterprise_qa.bm25 index
 uv run python -m enterprise_qa.bm25 search
 uv run python -m enterprise_qa.retrieval_metrics data/cache/retrieval/bm25-full.jsonl --split dev
+
+# Phase 1 stack on the 50K subset (Voyage call; within its free tokens)
+uv run --group embeddings python -m enterprise_qa.embed_eval subset voyage-4-lite
+uv run python -m enterprise_qa.store_eval load opensearch
+uv run python -m enterprise_qa.stack_eval run --split dev
+uv run python -m enterprise_qa.stack_eval report
 
 # These two call paid APIs. --dry-run shows the cost first.
 uv run python -m enterprise_qa.answering data/cache/retrieval/bm25-full.jsonl --dry-run

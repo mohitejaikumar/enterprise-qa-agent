@@ -98,6 +98,9 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 29. The vector store mattered less than its memory settings
 - In 16-bit floats, OpenSearch and pgvector tied on quality (overlap@10 0.995 at ef 400) and speed (P95 10-11 ms). The surprises came from memory: pgvector's fp32 index did not fit in its cache and its P95 rose tenfold, Postgres's planner once chose a full scan, and OpenSearch was killed when both ran out of Docker's 8 GB during a build. Docker's own 16 GB disk also filled up. Size memory and disk to the index before comparing speed.
 
+### 30. The question's embedding call costs more than both searches
+- Through the server, k-NN takes 15 ms at P50 and BM25 (top 300) 29-37 ms, but embedding the question at Voyage takes about 350 ms (E9, E12). The vector store choice moved latency by a millisecond; the network call to the embedding model moves it by a third of a second. Gate G should look at caching question vectors or a local query model before tuning the index.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget

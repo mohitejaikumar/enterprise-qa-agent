@@ -12,6 +12,9 @@
 | --- | ---: | ---: | ---: |
 | BM25, `blocks-400` (E7) | 0.804 | 0.713 | 0.751 |
 | BM25 + voyage-4-lite fused, `blocks-400` (E10) | 0.865 | 0.784 | 0.852 |
+| Same, through OpenSearch HNSW fp16, ef_search 400 (E12) | 0.864 | 0.775 | 0.853 |
+
+On the 188 test questions the last row scores 0.888 recall@10 (BM25 0.834), E12.
 
 **Answers** (dev split, 300 questions, judged by gpt-6-luna)
 
@@ -365,3 +368,42 @@ OpenSearch at ef100 had P99 of 243-261 ms with a filter, from a few slow questio
 - `qst_0145` (basic): rank 1 in exact (0.654 against 0.512); absent from HNSW. The only one where the fused top 10 loses the gold document too.
 - `qst_0456` (miscellaneous): rank 1 in exact (0.534 against 0.404); absent from HNSW, rescued by BM25.
 - `qst_0117` (basic): rank 6, a near-tie (0.612 against 0.604); dropped just below the top 10.
+
+### E12. The chosen stack on dev and test (2026-12-22, `07481d4` + `stack_eval.py`)
+
+- **Config:** the Phase 1 stack end to end through OpenSearch: `blocks-400` with titles (D20), BM25 top 300 on `chunks-blocks-400`, voyage-4-lite (D21) k-NN top 300 on `vectors-blocks-400-fp16` (faiss HNSW, M=16, ef_construction=128, ef_search=400, D22), fused by reciprocal rank (k=60). 50K subset; 282 dev and 188 test questions with gold documents (all their gold documents are in the subset). Phase-end run; no choice depends on it. Run: `python -m enterprise_qa.stack_eval run --split dev|test`, `report`.
+- **Cost:** $0 (188 test questions embedded within Voyage's free tokens).
+- **Latency:** server round trips timed from the client on the laptop, after 20 untimed warm-up queries. Fused adds the two searches as if run one after the other. The question's Voyage call (about 350 ms P50, E9) is not included.
+- **Takeaway:** test agrees with dev. Fusion adds 5-6 points of recall@10 over BM25 on both splits, with intervals clear of zero, and most of it comes from "semantic" questions (test 0.540 to 0.740). HNSW in the server loses nothing against E10's exact search on dev (fused recall@10 0.864 against 0.865).
+
+| Search | Split | Recall@5 | Recall@10 | Recall@50 | MRR | Facts in 2,000 | Facts in 5,000 | P50 ms | P95 ms | P99 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BM25 | dev | 0.755 | 0.804 | 0.893 | 0.713 | 0.672 | 0.751 | 37.0 | 60.4 | 72.3 |
+| dense | dev | 0.712 | 0.783 | 0.899 | 0.690 | 0.677 | 0.765 | 14.7 | 25.4 | 53.4 |
+| **fused** | dev | 0.811 | 0.864 | 0.937 | 0.775 | 0.752 | 0.853 | 52.0 | 82.8 | 109.9 |
+| BM25 | test | 0.766 | 0.834 | 0.926 | 0.737 | 0.690 | 0.772 | 29.1 | 36.1 | 38.3 |
+| dense | test | 0.732 | 0.802 | 0.905 | 0.710 | 0.693 | 0.762 | 14.6 | 17.5 | 19.1 |
+| **fused** | test | 0.838 | 0.888 | 0.955 | 0.805 | 0.783 | 0.846 | 43.8 | 51.1 | 55.1 |
+
+Fused minus BM25, 95% interval of the paired difference:
+
+| Metric | Dev | Test |
+| --- | --- | --- |
+| Recall@10 | +0.060 (+0.024 to +0.096) | +0.054 (+0.016 to +0.096) |
+| MRR | +0.062 (+0.023 to +0.101) | +0.068 (+0.024 to +0.113) |
+| Facts in 5,000 | +0.101 (+0.068 to +0.134) | +0.074 (+0.037 to +0.113) |
+
+Recall@10 by question type (BM25 / dense / fused):
+
+| Type | Dev n | Dev | Test n | Test |
+| --- | ---: | --- | ---: | --- |
+| basic | 105 | 0.876 / 0.895 / 0.981 | 70 | 0.943 / 0.829 / 0.929 |
+| semantic | 75 | 0.587 / 0.627 / 0.680 | 50 | 0.540 / 0.660 / 0.740 |
+| project_related | 24 | 0.885 / 0.745 / 0.854 | 16 | 0.838 / 0.850 / 0.902 |
+| intra_document_reasoning | 24 | 1.000 / 0.833 / 1.000 | 16 | 1.000 / 0.812 / 1.000 |
+| constrained | 18 | 0.972 / 0.889 / 0.944 | 12 | 0.958 / 1.000 / 1.000 |
+| completeness | 12 | 0.489 / 0.445 / 0.546 | 8 | 0.861 / 0.699 / 0.814 |
+| conflicting_info | 12 | 0.917 / 0.792 / 0.792 | 8 | 1.000 / 0.938 / 1.000 |
+| miscellaneous | 12 | 0.917 / 0.917 / 1.000 | 8 | 1.000 / 1.000 / 1.000 |
+
+Types with 8-18 questions move by one question at a time, so their differences are noise. As in E6, only totals and types were looked at on test, so no test failures are listed. Dev failures are in E10 and E11.
