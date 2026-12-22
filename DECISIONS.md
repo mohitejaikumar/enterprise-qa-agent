@@ -181,6 +181,15 @@ Gates A-G are open until eval numbers exist.
   - The local models' setup was not checked against their cards' own code, so they may be understated.
 - **Consequences:** fusion runs in Python on two OpenSearch queries, as measured, which settles the open point in D22. Query rewriting is deferred to Phase 3, aimed at multi-part questions. The stack is re-measured on the full corpus before Phase 3 (needs the ~$10 embedding run, D21). Phase 4 times reranking as its own stage.
 
+## D24. Fields the benchmark does not search are searched too (`blocks-400-extras`) (2026-12-22)
+- **Question:** Should text that the benchmark's records leave out of their searchable fields, such as call action items and pull request commits (`extra_blocks`, D19 Minor), be chunked, searched and shown to the answering model?
+- **Options:** keep `blocks-400` (only the benchmark's searchable text), or `blocks-400-extras` (the same chunks, with the extra fields appended after each document's normal blocks).
+- **Evidence:** E14, $0, dev, after reranking. All 282 questions: recall@10 0.934 for both, MRR 0.927 for both, facts in 5,000 0.904 against 0.906. The 64 questions whose gold documents gain text: facts in 5,000 +0.011 (+0.001 to +0.025); recall unchanged. The subset grows from 207,927 to 209,155 chunks (+0.6%).
+- **Choice:** `blocks-400-extras`, chosen by the owner on the coding agent's recommendation.
+- **Why:** more of the answer reaches the model at almost no cost, and citations still point to fields of the real document. Finding documents does not change, so the retrieval decisions before this stay valid.
+- **Trade-offs accepted:** our search now reads fields that the paper's baselines did not, so from here our numbers compare with our own Phase 0 baseline (D8), not with the paper's setup. The extra fields were named one by one to keep out text about how the benchmark was generated (D19 Minor), but a field we missed could still leak such text.
+- **Consequences:** the full-corpus run embeds the extra fields too (about 10M more tokens, about $0.20, estimated). Experiments after this one, starting with metadata, use `blocks-400-extras` as their base. Code and caches keep `blocks-400` as their default name for the earlier runs.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 

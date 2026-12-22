@@ -26,7 +26,7 @@
 
 ## Phase 2: Retrieval
 - [x] Keyword, semantic, hybrid, hybrid + reranker (E12, E13). Query rewriting moved to Phase 3, for multi-part questions
-- [ ] `extra_blocks` (action items, commits) in searchable text, as their own row
+- [x] `extra_blocks` (action items, commits) in searchable text, as their own row (E14, D24)
 - [ ] Metadata in searchable text, filters, and recency for conflicting documents
 - [x] **Gate E:** retrieval stack. Plain RRF, then rerank-3-lite on the top 100 (D23)
 - [ ] Winner re-run on the full corpus (needs the ~$10 Voyage embedding run, to be approved)
