@@ -79,3 +79,13 @@ output = 0.0
 provider = "voyage"
 input = 0.06
 output = 0.0
+
+[prices."rerank-3-lite"]   # Gate E; after the first 200M tokens, which are free
+provider = "voyage"
+input = 0.02
+output = 0.0
+
+[prices."rerank-3"]
+provider = "voyage"
+input = 0.05
+output = 0.0
