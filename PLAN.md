@@ -1,7 +1,7 @@
 # Plan
 
 **Current phase:** 2, retrieval
-**Next gate:** E, retrieval stack
+**Next gate:** none open in Phase 2; next is F, citation enforcement (Phase 3)
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
@@ -25,10 +25,11 @@
 - [x] Test run (E12), five interview questions (`docs/interview-phase-1.md`), `README.md`, `RESUME.md`
 
 ## Phase 2: Retrieval
-- [ ] Keyword, semantic, hybrid, hybrid + reranker; query rewriting if time allows
+- [x] Keyword, semantic, hybrid, hybrid + reranker (E12, E13). Query rewriting moved to Phase 3, for multi-part questions
 - [ ] `extra_blocks` (action items, commits) in searchable text, as their own row
 - [ ] Metadata in searchable text, filters, and recency for conflicting documents
-- [ ] **Gate E:** retrieval stack. Winner re-run on the full corpus
+- [x] **Gate E:** retrieval stack. Plain RRF, then rerank-3-lite on the top 100 (D23)
+- [ ] Winner re-run on the full corpus (needs the ~$10 Voyage embedding run, to be approved)
 
 ## Phase 3: Answers with enforced citations
 - [ ] Chunk ids in context, a citation and quote per sentence, unsupported sentences flagged

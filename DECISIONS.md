@@ -155,6 +155,32 @@ Gates A-G are open until eval numbers exist.
   - Approximate search loses a chunk now and then: in 4 dev questions exact search ranked a gold chunk first and HNSW's top 100 missed it (E11, at ef_search 200). Of the three listed there, fusion with BM25 still finds the document in two; `qst_0145` loses it.
 - **Consequences:** Gate E fuses inside OpenSearch or in Python on two OpenSearch queries; to be decided there. The Postgres container and the `chunks` table are kept only to reproduce E11.
 
+## D23. Gate E: plain RRF, then Voyage rerank-3-lite on the fused top 100 (2026-12-22)
+- **Question:** What sits between the two searches and the answering model? It decides which chunks the model reads first, and adds a step to every question's latency.
+- **Options:** (E13, dev, 282 questions, 50K subset, starting from E12's fused list)
+
+| Option | Recall@10 | MRR | Facts in 5,000 | Added P50 / P99 | $ per 1,000 questions |
+|---|---:|---:|---:|---:|---:|
+| Fused only (plain RRF) | 0.864 | 0.775 | 0.853 | 0 | 0 |
+| Weighted RRF, cross-validated | 0.844 | 0.773 | 0.824 | 0 | 0 |
+| **+ rerank-3-lite, top 100** | **0.934** | **0.927** | **0.905** | 632 ms / 2.1 s | 0.73 |
+| + rerank-3-lite, top 50 | 0.915 | 0.918 | 0.891 | 601 ms / 1.7 s | 0.37 |
+| + rerank-3, top 50 | 0.909 | 0.919 | 0.889 | 814 ms / 3.5 s | 0.92 |
+| + Qwen3-Reranker-0.6B, top 50 (laptop) | 0.901 | 0.792 | 0.875 | 5.5 s / 7.1 s | 0 |
+| + bge-reranker-v2-m3, top 50 (laptop) | 0.895 | 0.830 | 0.862 | 3.5 s / 4.8 s | 0 |
+| Query rewriting / multi-query | not run | | | | |
+
+- **Evidence:** E13, $0 (20.8M Voyage free tokens). rerank-3-lite top 100 against fused: recall@10 +0.070 (+0.040 to +0.104), MRR +0.151 (+0.116 to +0.189), facts in 5,000 +0.052 (+0.031 to +0.074). Semantic questions 0.680 to 0.893. Weighted fusion lost on held-out folds (recall@10 −0.020), and the folds chose four different weights.
+- **Choice:** keep plain RRF (k=60, equal weights) and rerank the fused top 100 chunks with Voyage `rerank-3-lite`, chosen by the owner on the coding agent's recommendation.
+- **Why:** the best on every metric, and the MRR gain puts the right document first far more often, which is what a top-5 context for answers needs. The larger rerank-3 was not better. The local rerankers were weaker and 6-9 times slower on the laptop.
+- **Trade-offs accepted:**
+  - About 0.6 s per question at P50 and 2.1 s at P99, from a network call. Gate G may cut the depth to 50 (−1.9 points of recall@10, P99 1.7 s) or cache.
+  - A second dependency on Voyage, with chunk text sent to it (as for embeddings, D21). After 200M free tokens it costs about $0.73 per 1,000 questions.
+  - It reorders only what search found: recall@100 of the fused list caps it.
+  - It pushes some gold documents out of the top 10 (14 dev questions), mostly in multi-part questions where a document answers only one part.
+  - The local models' setup was not checked against their cards' own code, so they may be understated.
+- **Consequences:** query rewriting is deferred to Phase 3, aimed at multi-part questions. The stack is re-measured on the full corpus before Phase 3 (needs the ~$10 embedding run, D21). Phase 4 times reranking as its own stage.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
