@@ -489,3 +489,34 @@ With extras minus chosen (95% interval of the paired difference):
 - `qst_0362` (project_related): 36 → 32. `qst_0247` (semantic): 3 → 2.
 - `qst_0366` (project_related): 17 → 18, the largest drop outside `qst_0450`.
 Almost every other touched gold document keeps its rank.
+
+### E15. Metadata in searchable text (2026-12-22, `3292ece` + `meta_eval.py`)
+
+- **Config:** base is the chosen stack on `blocks-400-extras` (D24), dev only. Each document gets a one-line header from its parsed metadata: source, author, created date, updated date (if different), status, labels, then the source's own fields (a Jira key, priority and components; a call's customer and call type; a deal id), each value cut to 80 characters. Example: `Source: Jira | Author: Owen Phillips | Date: 2026-01-20 | Updated: 2026-01-23 | Status: Resolved | Labels: 429, priority-routing, … | key: SUP-18421 | …`. Headers run up to about 900 characters, around 200 tokens, in front of chunks of at most 400. Three rows: header in the BM25 index only; then reranked with plain chunks; then the reranker also reads the header. The vectors are unchanged (adding the header there means embedding every chunk again). Facts against `whole-extras`. Run: `python -m enterprise_qa.meta_eval run`, `report`.
+- **Cost:** $0 (about 24M rerank-3-lite free tokens). The header raises reranker input from about 36.7K to 49.2K tokens per question (+34%), so about $0.98 instead of $0.73 per 1,000 questions after the free tokens. Latency was not timed in this run.
+- **Takeaway:** a small, consistent gain, mostly in ordering: with the header in BM25 and the reranker, MRR +0.017 (+0.005 to +0.031), facts in 5,000 +0.008 (+0.002 to +0.016), recall@10 +0.007 (−0.001 to +0.017). It helps where a question names a time or a source ("February 2026", "Fireflies sales calls") and hurts some broad counting questions.
+
+| Run | Recall@5 | Recall@10 | Recall@50 | MRR | Facts in 2,000 | Facts in 5,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| base, fused | 0.809 | 0.866 | 0.941 | 0.774 | 0.753 | 0.851 |
+| header in BM25, fused | 0.815 | 0.865 | 0.952 | 0.775 | 0.762 | 0.857 |
+| base, reranked | 0.904 | 0.934 | 0.962 | 0.927 | 0.875 | 0.906 |
+| header in BM25, reranked | 0.908 | 0.939 | 0.966 | 0.932 | 0.880 | 0.912 |
+| **header in BM25 and reranker, reranked** | **0.916** | **0.941** | **0.966** | **0.944** | **0.886** | **0.914** |
+
+Minus base, 95% interval of the paired difference:
+
+| Run | Recall@10 | MRR | Facts in 5,000 |
+| --- | --- | --- | --- |
+| header in BM25, fused | −0.001 (−0.023 to +0.022) | +0.001 (−0.015 to +0.016) | +0.005 (−0.013 to +0.023) |
+| header in BM25, reranked | +0.005 (−0.001 to +0.014) | +0.004 (+0.000 to +0.012) | +0.006 (+0.001 to +0.013) |
+| header in BM25 and reranker, reranked | +0.007 (−0.001 to +0.017) | +0.017 (+0.005 to +0.031) | +0.008 (+0.002 to +0.016) |
+
+Recall@10 by question type (base reranked → header in BM25 and reranker): completeness 0.528 → 0.573 (12), conflicting_info 0.958 → 1.000 (12), semantic 0.893 → 0.907 (75), project_related 0.857 → 0.855 (24); basic, constrained, intra_document_reasoning and miscellaneous unchanged. In fused search alone, the header raises recall@50 (0.941 → 0.952) but not recall@10; the reranker is what turns the deeper hits into top ranks.
+
+**Examples** (gold document rank, base reranked → header in BM25 and reranker):
+- `qst_0190` (semantic, "In the February 2026 update to our inference tuning product…"): the Confluence page dated 2026-02-18 goes from outside the top 300 to rank 1. The date is in the header, not in the text.
+- `qst_0450` (completeness, "How many Fireflies sales-call transcripts mention … data residency?"): two Fireflies calls move from 173 to 1 and from 106 to 8. "Source: Fireflies" and the call type match the question.
+- `qst_0438` (completeness): two Jira tickets rise from outside the top 300 to 4 and from 22 to 6, but a Confluence page falls from 7 to 89.
+- `qst_0439` (completeness, "How many internal incident writeups … describe activating automatic fallback?"): a Confluence page falls from 6 to outside the top 300. Long headers of other incident documents match "incident" better.
+- `qst_0379` (project_related): three gold documents each drop three places (9 → 12, 4 → 7, 7 → 10).
