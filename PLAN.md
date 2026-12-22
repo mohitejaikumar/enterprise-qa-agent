@@ -1,7 +1,7 @@
 # Plan
 
-**Current phase:** 1, ingestion
-**Next gate:** end of Phase 1 (test run, interview questions), then E, retrieval stack
+**Current phase:** 2, retrieval
+**Next gate:** E, retrieval stack
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
@@ -22,6 +22,7 @@
 - [x] **Gate B:** chunking, including "no chunking" as an option. `blocks-400` with titles (D20)
 - [x] **Gate C:** embedding model. voyage-4-lite (D21)
 - [x] **Gate D:** vector store. OpenSearch k-NN, HNSW fp16, ef_search 400 (D22)
+- [x] Test run (E12), five interview questions (`docs/interview-phase-1.md`), `README.md`, `RESUME.md`
 
 ## Phase 2: Retrieval
 - [ ] Keyword, semantic, hybrid, hybrid + reranker; query rewriting if time allows
