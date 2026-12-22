@@ -179,7 +179,7 @@ Gates A-G are open until eval numbers exist.
   - It reorders only what search found: recall@100 of the fused list caps it.
   - It pushes some gold documents out of the top 10 (14 dev questions), mostly in multi-part questions where a document answers only one part.
   - The local models' setup was not checked against their cards' own code, so they may be understated.
-- **Consequences:** query rewriting is deferred to Phase 3, aimed at multi-part questions. The stack is re-measured on the full corpus before Phase 3 (needs the ~$10 embedding run, D21). Phase 4 times reranking as its own stage.
+- **Consequences:** fusion runs in Python on two OpenSearch queries, as measured, which settles the open point in D22. Query rewriting is deferred to Phase 3, aimed at multi-part questions. The stack is re-measured on the full corpus before Phase 3 (needs the ~$10 embedding run, D21). Phase 4 times reranking as its own stage.
 
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
