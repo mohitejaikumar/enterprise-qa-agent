@@ -110,6 +110,12 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 33. A reranker scores each chunk against the whole question
 - It pushed a gold document out of the top 10 in 14 dev questions, mostly multi-part ones: a document that answers one part (an SLO policy, an owner mapping) ranks below near-duplicates of the main incident that match more of the question. Splitting such questions into parts is the next thing to try. The dataset's planted near-duplicates also fool it (`qst_0256`: gold from 4 to 37) (E13).
 
+### 34. Metadata helped search reach deeper; the reranker made it count
+- A one-line header (source, dates, labels, fields) in front of every chunk barely moved fused recall@10 but raised recall@50 (0.941 to 0.952). With the reranker also reading it, MRR rose 0.017 (E15). In `qst_0190`, BM25 with the header ranked the gold page 41 instead of outside the top 300; the reranker put it first. BM25's analyzer splits "2026-02-18" into three tokens, so "February" never matches; only the reranker understands dates. Long headers hurt broad questions ("incident" matching every incident's header).
+
+### 35. Extra fields change what the model reads, not what search finds
+- Adding call action items and pull request commits to the chunks left recall unchanged but raised facts in 5,000 by 0.011 on the 64 questions they touch (E14). Measure the text the answer is built from, not only whether the right document was found.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
@@ -132,6 +138,7 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 | Anthropic answers, OpenAI judges (D6) | One provider | Less risk of a judge favouring its own family | Two keys and two budgets |
 | OpenSearch k-NN for vectors (D22) | pgvector, Qdrant | BM25, vectors and filters in one service; recall holds under filters | A JVM to feed; slow JSON loading |
 | Rerank the fused top 100 with rerank-3-lite (D23) | No reranker, top 50, a local model | +7 points recall@10, +15 MRR | About 0.6 s per question, P99 2.1 s, another dependency on Voyage |
+| Metadata header in BM25 and the reranker (D25) | No header; header in the vectors | MRR +0.017; time and source words match | 34% more reranker tokens; broad questions can lose |
 | A 50K subset for experiments (D2) | All 512K documents each time | Cheap, fast comparisons | Scores that are too optimistic; the winner is re-run on everything |
 | 300 dev / 200 test (D4) | More dev questions | An honest final number | Wider error bars on both |
 | 30 hand labels (D11) | 100 or more | Feasible for one person | Cannot separate judges that are 1 or 2 answers apart |

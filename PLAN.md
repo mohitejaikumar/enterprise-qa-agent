@@ -27,12 +27,13 @@
 ## Phase 2: Retrieval
 - [x] Keyword, semantic, hybrid, hybrid + reranker (E12, E13). Query rewriting moved to Phase 3, for multi-part questions
 - [x] `extra_blocks` (action items, commits) in searchable text, as their own row (E14, D24)
-- [ ] Metadata in searchable text, filters, and recency for conflicting documents
+- [x] Metadata header in BM25 and the reranker (E15, D25). Hard filters move to Phase 4 with permissions; recency to Phase 3 (dates shown to the answering model)
 - [x] **Gate E:** retrieval stack. Plain RRF, then rerank-3-lite on the top 100 (D23)
 - [ ] Winner re-run on the full corpus (needs the ~$10 Voyage embedding run, to be approved)
 
 ## Phase 3: Answers with enforced citations
 - [ ] Chunk ids in context, a citation and quote per sentence, unsupported sentences flagged
+- [ ] Recency for conflicting documents: each chunk's date in the context (D25)
 - [ ] "I don't know" behaviour: false refusals against hallucinations
 - [ ] **Gate F:** citation enforcement
 - [ ] Answer regression suite: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money

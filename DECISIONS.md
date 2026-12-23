@@ -190,6 +190,24 @@ Gates A-G are open until eval numbers exist.
 - **Trade-offs accepted:** our search now reads fields that the paper's baselines did not, so from here our numbers compare with our own Phase 0 baseline (D8), not with the paper's setup. The extra fields were named one by one to keep out text about how the benchmark was generated (D19 Minor), but a field we missed could still leak such text.
 - **Consequences:** the full-corpus run embeds the extra fields too (about 10M more tokens, about $0.20, estimated). Experiments after this one, starting with metadata, use `blocks-400-extras` as their base. Code and caches keep `blocks-400` as their default name for the earlier runs.
 
+## D25. A metadata header goes into BM25 and the reranker, not the vectors (2026-12-23)
+- **Question:** Should each document's metadata (source, author, dates, status, labels, the source's own fields) be searchable, and where?
+- **Options:** no header; header in the BM25 index only; header in the BM25 index and in the reranker's input; header in the vectors too.
+- **Evidence:** E15, $0, dev, after reranking, base `blocks-400-extras`. Header in BM25 and the reranker against no header: recall@10 0.941 against 0.934, MRR 0.944 against 0.927, facts in 5,000 0.914 against 0.906. Paired 95% intervals: MRR +0.017 (+0.005 to +0.031), facts +0.008 (+0.002 to +0.016), recall@10 +0.007 (−0.001 to +0.017). Header in BM25 only: MRR +0.004. The vectors row was not run, because it needs every chunk embedded again.
+- **Choice:** header in BM25 and the reranker, not in the vectors. Chosen by the owner on the coding agent's recommendation.
+- **Why:** the header holds exact values: dates, names, ids, source names. BM25 matches exact words, and the reranker reads the header with the question and understands dates and sources. Embeddings capture meaning and blur exact values (two dates a month apart embed almost the same). The reranker already sees the header for the final order, so the vectors could only add candidates that BM25 already reaches.
+- **How it works:** every chunk of a document gets the same header, because search works on chunks. The header goes in front of the title and text in the BM25 index, and in front of the text sent to the reranker. The text shown to the answering model and the user is unchanged.
+- **Trade-offs accepted:**
+  - Reranker input rises 34% (36.7K to 49.2K tokens per question, about $0.98 instead of $0.73 per 1,000 questions after the free tokens). The added latency was not measured.
+  - Broad counting questions can lose: `qst_0439` drops a gold page from 6 to outside the top 300, because long headers of other incident documents match "incident" better.
+  - The standard analyzer splits a date into "2026", "02" and "18", so a month name in a question never matches the date in BM25. Only the reranker understands it.
+  - Headers are up to 1,323 characters (median 102); no length limit beyond 80 characters per field.
+  - Not yet measured: putting the header in the vectors.
+- **Consequences:**
+  - Hard metadata filters (source, date range) are not built in Phase 2. The questions do not ask for them as filters, and the header does this softly. They come in Phase 4, together with permissions, on fields of the same index.
+  - Recency for conflicting documents moves to Phase 3: each chunk's date is shown to the answering model. conflicting_info recall@10 is already 1.000 with the header.
+  - In deployment, the header, text and metadata live as fields of the search index rather than in cache files.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
