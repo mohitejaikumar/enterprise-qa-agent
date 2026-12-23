@@ -79,7 +79,8 @@ class Postgres(BaseModel):
 class Answering(BaseModel):
     model: str
     effort: str
-    top_k: int
+    top_k: int  # whole documents, Phase 0
+    context_tokens: int = 5_000  # chunk context, Phase 3 (DECISIONS Minor)
     max_output_tokens: int
 
 

@@ -38,7 +38,8 @@ url = "postgresql://postgres@127.0.0.1:5433/erb"
 [answering]
 model = "claude-haiku-5-5"
 effort = "low"
-top_k = 5
+top_k = 5                # Phase 0: whole documents
+context_tokens = 5000    # Phase 3: best chunks up to this many tokens
 max_output_tokens = 4000
 
 [judging]

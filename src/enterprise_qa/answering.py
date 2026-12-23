@@ -515,7 +515,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     some.add_argument("--limit", type=int, metavar="N", help="only the first N questions")
     some.add_argument("--ids", type=Path, metavar="FILE", help="question ids, one per line")
     parser.add_argument("--chunks", choices=sorted(STRATEGIES), help="the run ranks these chunks")
-    parser.add_argument("--budget", type=int, default=5_000, help="context tokens, with --chunks")
+    parser.add_argument("--budget", type=int, help="context tokens, with --chunks (config default)")
     parser.add_argument("--workers", type=int, default=4, help="calls in flight at once")
     parser.add_argument("--dry-run", action="store_true", help="show size and cost, call nothing")
     args = parser.parse_args(argv)
@@ -530,9 +530,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(f"{args.retrieval} has no ranking for {missing} of the questions")
         chunks = {c.chunk_id: c for c in load_chunks(args.chunks)}
         wanted = {q.question_id: rankings[q.question_id] for q in questions}
-        contexts = chunk_contexts(wanted, chunks, args.budget)
+        budget = args.budget or settings.context_tokens
+        contexts = chunk_contexts(wanted, chunks, budget)
         path = chunk_output_path(
-            config.paths.cache / "answers", name, args.split, contexts, settings, args.budget
+            config.paths.cache / "answers", name, args.split, contexts, settings, budget
         )
     else:
         run = load_run(args.retrieval)
