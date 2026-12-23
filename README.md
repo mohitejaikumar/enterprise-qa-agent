@@ -4,7 +4,7 @@ Ask a question about a company's internal knowledge and get an answer whose sent
 
 The company is simulated: [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) has 511,962 documents from nine tools (Slack, Gmail, Jira, Confluence and others) and 500 questions with reference answers.
 
-**Status:** Phase 2 of 4 in progress. The baseline, the evaluation harness, ingestion (parsing, chunking, embeddings, vector store) and the retrieval stack (hybrid search plus a reranker) are done. Extra fields in search, the full-corpus run, enforced citations, the web app and latency tests come next; see `PLAN.md`.
+**Status:** Phase 2 of 4 done. The baseline, the evaluation harness, ingestion (parsing, chunking, embeddings, vector store) and the retrieval stack (hybrid search, metadata, a reranker) are built and measured on a 50K-document subset. Enforced citations come next, then the web app, latency tests and the full-corpus run; see `PLAN.md`.
 
 ## How it works today
 
@@ -60,14 +60,25 @@ Chunks of whole messages and sections up to 400 tokens (D20), voyage-4-lite vect
 
 Latency is the two server searches from the laptop, without the ~350 ms call that embeds the question (E12).
 
-### Phase 2: a reranker on the fused list (dev only so far)
+### Phase 2: hybrid search, metadata and a reranker
 
-| Search, 50K subset, 282 dev questions | Recall@10 | MRR | Answer words in 5,000 tokens | Added P50 / P99 |
-| --- | ---: | ---: | ---: | ---: |
-| Fused (above) | 0.864 | 0.775 | 0.853 | – |
-| **Fused, then Voyage rerank-3-lite on the top 100** (D23) | **0.934** | **0.927** | **0.905** | 632 ms / 2.1 s |
+```mermaid
+flowchart LR
+    Q[Question] --> B[(BM25 over<br/>metadata header + chunk)]
+    Q --> E[voyage-4-lite] --> V[(HNSW k-NN<br/>fp16)]
+    B -->|top 300| F[Reciprocal rank fusion]
+    V -->|top 300| F
+    F -->|top 100| R[Voyage rerank-3-lite<br/>reads header + chunk]
+    R --> T[Top chunks<br/>for the answer]
+```
 
-Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). The test split is run at the end of Phase 2. How the choices were made, and what lost, is in `DECISIONS.md` D19-D22 and `EVALS.md` E7-E12.
+| Search, 50K subset | Recall@10 dev | Recall@10 test | MRR test | Answer words in 5,000 tokens, test | P50 / P99 test |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BM25 (Phase 1) | 0.804 | 0.834 | 0.737 | 0.772 | 29 / 38 ms |
+| Fused (Phase 1) | 0.864 | 0.888 | 0.805 | 0.846 | 44 / 55 ms |
+| **Fused, then rerank-3-lite on the top 100, with extra fields and a metadata header** (D23-D25) | **0.941** | **0.955** | **0.954** | **0.917** | **689 ms / 2.2 s** |
+
+On test, the final stack beats BM25 by 12 points of recall@10 (+7.5 to +17.0) and 22 points of MRR. The reranker gives most of it, chiefly on reworded questions (semantic recall@10 0.70 to 0.92), and takes 95% of the search time. Latency excludes the ~350 ms question embedding; the test answer-word column of the last row counts the extra fields in the reference text (E16). Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). Choices and what lost: `DECISIONS.md` D19-D26, `EVALS.md` E7-E16. These are subset numbers; the full corpus is run before deployment (D26).
 
 ## What we learned so far
 

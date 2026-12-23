@@ -60,10 +60,12 @@ def metrics_path(name: str) -> Path:
 
 
 class Scorer:
-    """Scores rankings of the dev questions; loads chunks and gold texts once."""
+    """Scores rankings of one split's questions; loads chunks and gold texts once."""
 
-    def __init__(self, chunks: str = SUBSET_STRATEGY, gold_from: str = "whole") -> None:
-        self.questions = split_questions(SPLIT)
+    def __init__(
+        self, chunks: str = SUBSET_STRATEGY, gold_from: str = "whole", split: str = SPLIT
+    ) -> None:
+        self.questions = split_questions(split)
         wanted = {d for q in self.questions for d in q.gold_doc_ids}
         gold = {c.doc_id: c.text for c in load_chunks(gold_from) if c.doc_id in wanted}
         self.gold = {

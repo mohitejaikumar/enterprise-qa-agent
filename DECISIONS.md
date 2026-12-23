@@ -208,6 +208,15 @@ Gates A-G are open until eval numbers exist.
   - Recency for conflicting documents moves to Phase 3: each chunk's date is shown to the answering model. conflicting_info recall@10 is already 1.000 with the header.
   - In deployment, the header, text and metadata live as fields of the search index rather than in cache files.
 
+## D26. The full-corpus run waits until just before deployment (2026-12-23)
+- **Question:** When should the chosen stack be measured on all 512K documents instead of the 50K subset?
+- **Options:** (A) now, the whole stack: about 600M embedding tokens, about $10 at Voyage beyond the free tokens, plus a larger Docker disk (the vector index is about 12 GB) and tight memory; (B) now, free: chunk-level BM25 with the header on the full corpus, then the reranker, no new vectors; (C) wait until before deployment and decide the spend then.
+- **Evidence:** the subset flatters search. Dev BM25 recall@10 is 0.664 over whole documents of the full corpus (E5) and 0.804 over chunks of the subset (E7); part of that gap is chunking, part is ten times fewer distractors, and we have not separated the two. Every test gold document is in the subset, so subset numbers stay comparable with each other. Voyage was not part of the owner's stated budget ($25 Anthropic, $15 OpenAI).
+- **Choice:** C, chosen by the owner. The coding agent had recommended B.
+- **Why:** no spend now, and Phase 3 can be built on the subset, where every needed document exists.
+- **Trade-offs accepted:** Phase 3's choices (context size, citation checks, refusals) are made on optimistic retrieval; with ten times more distractors, more answers will lack their documents, and "I don't know" will be needed more often than the subset shows. The claim "this stack works on 512K documents" cannot be made until the run.
+- **Consequences:** the subset stays the base for Phase 3. Before deployment, a gate decides between the full run (A), the free partial run (B), or deploying the subset with the gap stated. README and RESUME label every number with its corpus.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 

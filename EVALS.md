@@ -14,6 +14,9 @@
 | BM25 + voyage-4-lite fused, `blocks-400` (E10) | 0.865 | 0.784 | 0.852 |
 | Same, through OpenSearch HNSW fp16, ef_search 400 (E12) | 0.864 | 0.775 | 0.853 |
 | Same + Voyage rerank-3-lite on the top 100 (E13) | 0.934 | 0.927 | 0.905 |
+| Same on `blocks-400-extras`, metadata header in BM25 and the reranker (E15, D25) | 0.941 | 0.944 | 0.914 |
+
+**Test, 50K subset** (188 questions, run once at the end of Phase 2, E16): BM25 0.834 → fused 0.888 → final Phase 2 stack **0.955** recall@10, MRR 0.737 → 0.805 → **0.954**.
 
 On the 188 test questions the last row scores 0.888 recall@10 (BM25 0.834), E12.
 
@@ -520,3 +523,24 @@ Recall@10 by question type (base reranked → header in BM25 and reranker): comp
 - `qst_0438` (completeness): two Jira tickets rise from outside the top 300 to 4 and from 22 to 6, but a Confluence page falls from 7 to 89.
 - `qst_0439` (completeness, "How many internal incident writeups … describe activating automatic fallback?"): a Confluence page falls from 6 to outside the top 300. Long headers of other incident documents match "incident" better.
 - `qst_0379` (project_related): three gold documents each drop three places (9 → 12, 4 → 7, 7 → 10).
+
+### E16. The final Phase 2 stack on the test split (2026-12-23, `2d79b45` + `meta_eval final`)
+
+- **Config:** `blocks-400-extras` (D24); BM25 top 300 over metadata header + title + text (D25) and voyage-4-lite k-NN top 300 (OpenSearch HNSW fp16, ef_search 400, D22); plain RRF; Voyage rerank-3-lite on the fused top 100, reading header + title + text (D23, D25). 188 test questions with gold documents, 50K subset. Facts against `whole-extras`. Run once, totals only; no failure examples are read on test. Run: `python -m enterprise_qa.stack_eval run --split test --chunks blocks-400-extras`, `python -m enterprise_qa.meta_eval run --split test`, `final`.
+- **Cost:** $0 (about 9.4M rerank-3-lite free tokens, 50.0K per question; question vectors were cached from E12).
+- **Latency** (laptop to local OpenSearch and to Voyage; question embedding, about 350 ms, not included): BM25 + k-NN in sequence P50 31 ms, P95 44 ms, P99 54 ms; rerank P50 653 ms, P95 1,188 ms, P99 2,210 ms; together P50 689 ms, P95 1,223 ms, P99 2,241 ms. The reranker is 95% of retrieval time.
+- **Takeaway:** test agrees with dev and is slightly higher. Against Phase 1's BM25 on the same questions, recall@10 +0.121 (+0.075 to +0.170) and MRR +0.218 (+0.169 to +0.269); against Phase 1's fused search, recall@10 +0.067 (+0.032 to +0.107) and MRR +0.149 (+0.107 to +0.193). These are 50K-subset numbers; the full corpus is run before deployment (D26).
+
+| Run (test) | Recall@5 | Recall@10 | Recall@50 | MRR | Facts in 2,000 | Facts in 5,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BM25, `blocks-400` (E12) | – | 0.834 | – | 0.737 | – | 0.772 |
+| Fused, `blocks-400` (E12) | – | 0.888 | – | 0.805 | – | 0.846 |
+| Fused, header in BM25, `blocks-400-extras` | 0.831 | 0.881 | 0.959 | 0.812 | 0.777 | 0.842 |
+| **Reranked, header in BM25 and reranker** | **0.945** | **0.955** | **0.979** | **0.954** | **0.883** | **0.917** |
+
+E12's facts are against `whole`, E16's against `whole-extras`, so the facts columns are not strictly comparable across them; recall and MRR count documents and are.
+
+Reranked minus fused, same chunk set: recall@10 +0.074 (+0.038 to +0.115), MRR +0.142 (+0.099 to +0.186), facts in 5,000 +0.075 (+0.045 to +0.109).
+
+Recall@10 by question type (fused → reranked): basic 0.943 → 0.986 (70), semantic 0.700 → 0.920 (50), completeness 0.814 → 0.902 (8), constrained 1.000 → 0.958 (12), project_related 0.881 → 0.865 (16); conflicting_info, intra_document_reasoning and miscellaneous 1.000 in both (8, 16, 8). As on dev, the reranker's gain is in reworded (semantic) questions, and it costs a little on multi-document project and constrained questions (learning 33).
+

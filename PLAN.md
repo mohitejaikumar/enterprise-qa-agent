@@ -29,7 +29,9 @@
 - [x] `extra_blocks` (action items, commits) in searchable text, as their own row (E14, D24)
 - [x] Metadata header in BM25 and the reranker (E15, D25). Hard filters move to Phase 4 with permissions; recency to Phase 3 (dates shown to the answering model)
 - [x] **Gate E:** retrieval stack. Plain RRF, then rerank-3-lite on the top 100 (D23)
-- [ ] Winner re-run on the full corpus (needs the ~$10 Voyage embedding run, to be approved)
+- [x] Final stack on the test split: recall@10 0.955, MRR 0.954 on the 50K subset (E16)
+- [ ] Five interview questions, `README.md`, `RESUME.md`
+- Full-corpus run moved to before deployment (D26)
 
 ## Phase 3: Answers with enforced citations
 - [ ] Chunk ids in context, a citation and quote per sentence, unsupported sentences flagged
@@ -39,6 +41,7 @@
 - [ ] Answer regression suite: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money
 
 ## Phase 4: Deploy and measure latency
+- [ ] Full-corpus gate (D26): full run (~$10 Voyage), free partial run (BM25 + header + rerank), or deploy the subset with the gap stated
 - [ ] FastAPI backend, web UI with clickable citations, streaming
 - [ ] Load test: P50/P95/P99 per stage and time to first token
 - [ ] **Gate G:** latency budget. Choose a host

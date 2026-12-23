@@ -1,7 +1,8 @@
-"""Metadata in searchable text, on the dev questions (EVALS E15).
+"""Metadata in searchable text (EVALS E15), and the final Phase 2 stack on test (E16).
 
-    uv run python -m enterprise_qa.meta_eval run
-    uv run python -m enterprise_qa.meta_eval report
+    uv run python -m enterprise_qa.meta_eval run [--split test]
+    uv run python -m enterprise_qa.meta_eval report        # dev comparison
+    uv run python -m enterprise_qa.meta_eval final         # test totals, no failure examples
 
 Each document gets a one-line header from its parsed metadata (source, author, date, status,
 labels and the source's own fields, such as a Jira key or a call's customer), put in front of
@@ -16,6 +17,7 @@ Putting the header into the vectors means embedding every chunk again, so it wai
 
 import argparse
 import json
+import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -39,11 +41,13 @@ from enterprise_qa.rerank_eval import (
     reranker,
     run_path,
 )
+from enterprise_qa.retrieval_metrics import percentile
 from enterprise_qa.stack_eval import load, split_questions, timed
 
 BASE = "blocks-400-extras"  # D24
 GOLD = "whole-extras"
 SPLIT = "dev"
+FINAL = "bm25+rerank"  # D25: header in BM25 and the reranker
 MODEL, DEPTH_RERANK = "rerank-3-lite", 100  # D23
 FIELD_CHARS = 80  # a long field value (a list of links) is cut, so the header stays short
 SOURCE_NAMES = {
@@ -90,22 +94,26 @@ def with_header(chunk: Chunk, heads: Mapping[str, str]) -> str:
     return f"{heads[chunk.doc_id]}\n{chunk.titled}"
 
 
-def keyword_rankings(chunks: Sequence[Chunk], heads: Mapping[str, str]) -> list[Ranking]:
+def keyword_rankings(
+    chunks: Sequence[Chunk], heads: Mapping[str, str], split: str = SPLIT
+) -> list[Ranking]:
     from opensearchpy.helpers import streaming_bulk
 
     client, index = connect(), f"chunks-{BASE}-meta"
-    client.indices.delete(index=index, ignore_unavailable=True)
-    client.indices.create(index=index, body=INDEX_BODY)
-    actions = (
-        {"_index": index, "_id": c.chunk_id, "_source": {"text": with_header(c, heads)}}
-        for c in chunks
-    )
-    for _ in streaming_bulk(client, actions, chunk_size=2_000):
-        pass  # raises on any failure
-    client.indices.refresh(index=index)
-    if (count := client.count(index=index)["count"]) != len(chunks):
-        raise SystemExit(f"{index} holds {count:,} chunks, expected {len(chunks):,}")
-    questions = split_questions(SPLIT)
+    built = client.indices.exists(index=index) and client.count(index=index)["count"] == len(chunks)
+    if not built:
+        client.indices.delete(index=index, ignore_unavailable=True)
+        client.indices.create(index=index, body=INDEX_BODY)
+        actions = (
+            {"_index": index, "_id": c.chunk_id, "_source": {"text": with_header(c, heads)}}
+            for c in chunks
+        )
+        for _ in streaming_bulk(client, actions, chunk_size=2_000):
+            pass  # raises on any failure
+        client.indices.refresh(index=index)
+        if (count := client.count(index=index)["count"]) != len(chunks):
+            raise SystemExit(f"{index} holds {count:,} chunks, expected {len(chunks):,}")
+    questions = split_questions(split)
 
     def search(i: int) -> list[str]:
         body = search_body(questions[i].question, DEPTH)
@@ -124,38 +132,48 @@ def load_rankings(path: Path) -> dict[str, list[str]]:
     return {r.question_id: r.chunk_ids for r in rows}
 
 
-def run() -> None:
+def run(split: str = SPLIT) -> None:
+    """Dev runs both header variants (E15); test runs only the chosen stack (D25)."""
     chunks = load_chunks(BASE)
     by_id = {c.chunk_id: c for c in chunks}
     heads = headers()
-    bm25_path = cache() / f"{SPLIT}-bm25.jsonl"
+    bm25_path = cache() / f"{split}-bm25.jsonl"
     if not bm25_path.exists():
-        save(bm25_path, keyword_rankings(chunks, heads))
+        save(bm25_path, keyword_rankings(chunks, heads, split))
     bm25 = load_rankings(bm25_path)
-    dense = {q: r.chunk_ids for q, r in load(SPLIT, "dense", BASE).items()}
+    dense = {q: r.chunk_ids for q, r in load(split, "dense", BASE).items()}
     fused = {q: fuse([bm25[q], dense[q]])[:DEPTH] for q in bm25}
     save(
-        cache() / f"{SPLIT}-fused.jsonl",
+        cache() / f"{split}-fused.jsonl",
         [Ranking(question_id=q, chunk_ids=ids) for q, ids in fused.items()],
     )
-    for name, text in (
-        ("bm25", lambda c: c.titled),
-        ("bm25+rerank", lambda c: with_header(c, heads)),
-    ):
-        path = cache() / f"{SPLIT}-{name}-{MODEL}-top{DEPTH_RERANK}.jsonl"
+    variants = {
+        "bm25": lambda c: c.titled,
+        "bm25+rerank": lambda c: with_header(c, heads),
+    }
+    if split != SPLIT:
+        variants = {FINAL: variants[FINAL]}
+    questions = split_questions(split)
+    for name, text in variants.items():
+        path = cache() / f"{split}-{name}-{MODEL}-top{DEPTH_RERANK}.jsonl"
         if path.exists():
             continue
         score = reranker(MODEL)
+        first = fused[questions[0].question_id][:DEPTH_RERANK]
+        score(questions[0].question, [text(by_id[i]) for i in first])  # warm-up, untimed
         lines = []
-        for q in split_questions(SPLIT):
+        for q in questions:
             ids = fused[q.question_id]
-            scores = score(q.question, [text(by_id[i]) for i in ids[:DEPTH_RERANK]])
+            texts = [text(by_id[i]) for i in ids[:DEPTH_RERANK]]
+            start = time.perf_counter()
+            scores = score(q.question, texts)
+            latency = (time.perf_counter() - start) * 1000
             order = reorder(ids, scores, DEPTH_RERANK)
             tokens = getattr(score, "last_tokens", 0)
-            row = {"question_id": q.question_id, "chunk_ids": order, "latency_ms": 0.0}
+            row = {"question_id": q.question_id, "chunk_ids": order, "latency_ms": latency}
             lines.append(json.dumps({**row, "tokens": tokens}) + "\n")
         path.write_text("".join(lines))
-        print(f"{name}: reranked", flush=True)
+        print(f"{split} {name}: reranked", flush=True)
 
 
 def report() -> dict:
@@ -221,14 +239,74 @@ def report() -> dict:
     return result
 
 
+def final(split: str = "test") -> dict:
+    """Totals of the chosen Phase 2 stack on one split: means, types, latency. No failures."""
+    scorer = Scorer(BASE, GOLD, split)
+    fused = load_rankings(cache() / f"{split}-fused.jsonl")
+    reranked, rerank_ms, tokens = load_run(
+        cache() / f"{split}-{FINAL}-{MODEL}-top{DEPTH_RERANK}.jsonl"
+    )
+    rows = {"fused, header in BM25": fused, "reranked, header in BM25 and reranker": reranked}
+    scores = {name: scorer.score(r) for name, r in rows.items()}
+    n = len(scorer.questions)
+    print(f"### Final Phase 2 stack, {n} {split} questions, facts against {GOLD}\n")
+    print("| run | " + " | ".join(METRICS) + " |\n" + "| --- " * (len(METRICS) + 1) + "|")
+    for name, s in scores.items():
+        print(f"| {name} | " + " | ".join(f"{mean(s, m):.3f}" for m in METRICS) + " |")
+    d = paired(scores["reranked, header in BM25 and reranker"], scores["fused, header in BM25"])
+    print("\nreranked minus fused: " + ", ".join(f"{m} {interval(d[m])}" for m in METRICS))
+    print("\nrecall@10 by question type\n")
+    print("| type | n | " + " | ".join(scores) + " |\n| --- | --- | --- | --- |")
+    for t in sorted({q.question_type for q in scorer.questions}):
+        ids = [q.question_id for q in scorer.questions if q.question_type == t]
+        cells = " | ".join(f"{mean(s, 'recall@10', ids):.3f}" for s in scores.values())
+        print(f"| {t} | {len(ids)} | {cells} |")
+    bm25 = {
+        r.question_id: r.latency_ms
+        for r in map(
+            Ranking.model_validate_json, (cache() / f"{split}-bm25.jsonl").read_text().splitlines()
+        )
+    }
+    dense = {q: r.latency_ms for q, r in load(split, "dense", BASE).items()}
+    timed_ms = [(bm25[q], dense[q]) for q in bm25]
+    if any(a is None or b is None for a, b in timed_ms):
+        raise SystemExit(f"{split}: a search ranking has no latency; run it again")
+    search = [float(a or 0) + float(b or 0) for a, b in timed_ms]
+    timings = {"BM25 + k-NN (in sequence)": search, "rerank": rerank_ms}
+    timings["search + rerank"] = [a + b for a, b in zip(search, rerank_ms, strict=True)]
+    print("\n| step | P50 ms | P95 ms | P99 ms |\n| --- | ---: | ---: | ---: |")
+    lat = {}
+    for name, values in timings.items():
+        lat[name] = {f"p{p}": percentile(values, p) for p in (50, 95, 99)}
+        print(f"| {name} | " + " | ".join(f"{v:,.0f}" for v in lat[name].values()) + " |")
+    per_q = sum(tokens) / len(tokens)
+    print(f"\nrerank tokens per question {per_q:,.0f}; question embedding not included")
+    result = {
+        "split": split,
+        "questions": n,
+        "means": {k: {m: mean(s, m) for m in METRICS} for k, s in scores.items()},
+        "reranked minus fused": d,
+        "latency_ms": lat,
+        "rerank_tokens_per_question": per_q,
+    }
+    path = load_config().paths.cache / "metrics" / f"final-{split}.json"
+    path.write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
 def main() -> None:
-    cli = argparse.ArgumentParser(description="metadata in searchable text, on dev")
+    cli = argparse.ArgumentParser(description="metadata header (E15) and the final stack (E16)")
     commands = cli.add_subparsers(dest="command", required=True)
-    commands.add_parser("run", help="index, search and rerank with the metadata header")
-    commands.add_parser("report")
+    run_cli = commands.add_parser("run", help="search and rerank with the metadata header")
+    run_cli.add_argument("--split", default=SPLIT, choices=("dev", "test"))
+    commands.add_parser("report", help="dev comparison of the header variants")
+    final_cli = commands.add_parser("final", help="totals of the chosen stack")
+    final_cli.add_argument("--split", default="test", choices=("dev", "test"))
     args = cli.parse_args()
     if args.command == "run":
-        run()
+        run(args.split)
+    elif args.command == "final":
+        final(args.split)
     else:
         report()
 

@@ -116,6 +116,9 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 35. Extra fields change what the model reads, not what search finds
 - Adding call action items and pull request commits to the chunks left recall unchanged but raised facts in 5,000 by 0.011 on the 64 questions they touch (E14). Measure the text the answer is built from, not only whether the right document was found.
 
+### 36. After the reranker, search time is the reranker
+- On test, BM25 and k-NN together take 31 ms at P50; the reranker takes 653 ms at P50 and 2.2 s at P99, 95% of retrieval time, and the question embedding adds about 350 ms more (E16). Both are network calls to Voyage. Gate G should start there: rerank fewer chunks, cache, or host a model, and measure what each costs in MRR.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
