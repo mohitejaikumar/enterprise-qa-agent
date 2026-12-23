@@ -30,7 +30,7 @@
 - [x] Metadata header in BM25 and the reranker (E15, D25). Hard filters move to Phase 4 with permissions; recency to Phase 3 (dates shown to the answering model)
 - [x] **Gate E:** retrieval stack. Plain RRF, then rerank-3-lite on the top 100 (D23)
 - [x] Final stack on the test split: recall@10 0.955, MRR 0.954 on the 50K subset (E16)
-- [ ] Five interview questions, `README.md`, `RESUME.md`
+- [x] Five interview questions (`docs/interview-phase-2.md`), `README.md`, `RESUME.md`
 - Full-corpus run moved to before deployment (D26)
 
 ## Phase 3: Answers with enforced citations
