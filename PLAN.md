@@ -1,7 +1,7 @@
 # Plan
 
-**Current phase:** 2, retrieval
-**Next gate:** none open in Phase 2; next is F, citation enforcement (Phase 3)
+**Current phase:** 3, answers with enforced citations
+**Next gate:** F, citation enforcement
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.

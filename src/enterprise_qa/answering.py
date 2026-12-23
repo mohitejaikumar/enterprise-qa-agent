@@ -1,10 +1,11 @@
-"""Phase 0 baseline: answer each question from its top k documents, citing block numbers.
+"""Answer each question from retrieved context, citing block numbers.
 
-Only the prompt asks for citations and honesty. Nothing checks the reply, so this run shows
-how far a plain prompt gets.
+Phase 0 shows the top k whole documents of a retrieval run. With --chunks, the run is a chunk
+ranking (question_id, chunk_ids) instead, and the model reads its best chunks up to --budget
+tokens (Phase 3). Only the prompt asks for citations and honesty; nothing checks the reply here.
 
     uv run python -m enterprise_qa.answering RUN.jsonl [--split dev|test]
-        [--limit N | --ids FILE] [--workers 4] [--dry-run]
+        [--chunks STRATEGY --budget TOKENS] [--limit N | --ids FILE] [--workers 4] [--dry-run]
 
 Answers go to data/cache/answers/, with unresolved failures beside them in *.failures.jsonl.
 A rerun skips answered questions and retries failed ones.
@@ -29,6 +30,8 @@ from pydantic import BaseModel
 from tqdm import tqdm
 
 from enterprise_qa.bm25 import read_subset
+from enterprise_qa.chunk_eval import fill_budget
+from enterprise_qa.chunking import STRATEGIES, Chunk, load_chunks
 from enterprise_qa.config import ROOT, Answering, Price, load_config
 from enterprise_qa.data import iter_documents, load_questions
 from enterprise_qa.eval_sets import load_split
@@ -314,6 +317,46 @@ def load_contexts(run: Mapping[str, Retrieval], k: int) -> dict[str, list[Contex
     return {id_: [chunks[d] for d in r.doc_ids[:k]] for id_, r in run.items()}
 
 
+def load_rankings(path: Path) -> dict[str, list[str]]:
+    """A chunk ranking file: one JSON object per line with question_id and chunk_ids."""
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return {r["question_id"]: r["chunk_ids"] for r in rows}
+
+
+def chunk_contexts(
+    rankings: Mapping[str, Sequence[str]], chunks: Mapping[str, Chunk], budget: int
+) -> dict[str, list[ContextChunk]]:
+    """The best chunks of every ranking up to `budget` tokens, the last one cut to fit."""
+    contexts = {}
+    for id_, ranked in rankings.items():
+        if missing := [c for c in ranked if c not in chunks]:
+            raise ValueError(f"{id_}: {len(missing)} ranked chunks are not in the chunk set")
+        taken = fill_budget((chunks[c] for c in ranked), budget)
+        contexts[id_] = [
+            ContextChunk(chunk_id=c.chunk_id, doc_id=c.doc_id, title=c.title, text=c.text)
+            for c in taken
+        ]
+    return contexts
+
+
+def chunk_output_path(
+    directory: Path,
+    name: str,
+    split: str,
+    contexts: Mapping[str, Sequence[ContextChunk]],
+    settings: Answering,
+    budget: int,
+) -> Path:
+    """Like output_path, keyed by the exact chunks shown instead of the top k documents."""
+    sample = ContextChunk(chunk_id="c", doc_id="d", title="title", text="text")
+    parts = [
+        build_request("question", [sample, sample], settings),
+        sorted((id_, [(c.chunk_id, len(c.text)) for c in ctx]) for id_, ctx in contexts.items()),
+    ]
+    key = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:10]
+    return directory / (f"{name}-{split}-{settings.model}-{settings.effort}-b{budget}-{key}.jsonl")
+
+
 def output_path(
     directory: Path, name: str, split: str, run: Mapping[str, Retrieval], settings: Answering
 ) -> Path:
@@ -471,6 +514,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     some = parser.add_mutually_exclusive_group()
     some.add_argument("--limit", type=int, metavar="N", help="only the first N questions")
     some.add_argument("--ids", type=Path, metavar="FILE", help="question ids, one per line")
+    parser.add_argument("--chunks", choices=sorted(STRATEGIES), help="the run ranks these chunks")
+    parser.add_argument("--budget", type=int, default=5_000, help="context tokens, with --chunks")
     parser.add_argument("--workers", type=int, default=4, help="calls in flight at once")
     parser.add_argument("--dry-run", action="store_true", help="show size and cost, call nothing")
     args = parser.parse_args(argv)
@@ -478,12 +523,25 @@ def main(argv: Sequence[str] | None = None) -> None:
     config = load_config()
     settings, price = config.answering, config.prices[config.answering.model]
     questions = choose_questions(load_questions(), load_split()[args.split], args.limit, args.ids)
-    run = load_run(args.retrieval)
-    if missing := sum(q.question_id not in run for q in questions):
-        raise SystemExit(f"{args.retrieval} has no retrieval for {missing} of the questions")
     name = args.retrieval.stem
-    path = output_path(config.paths.cache / "answers", name, args.split, run, settings)
-    contexts = load_contexts({q.question_id: run[q.question_id] for q in questions}, settings.top_k)
+    if args.chunks:
+        rankings = load_rankings(args.retrieval)
+        if missing := sum(q.question_id not in rankings for q in questions):
+            raise SystemExit(f"{args.retrieval} has no ranking for {missing} of the questions")
+        chunks = {c.chunk_id: c for c in load_chunks(args.chunks)}
+        wanted = {q.question_id: rankings[q.question_id] for q in questions}
+        contexts = chunk_contexts(wanted, chunks, args.budget)
+        path = chunk_output_path(
+            config.paths.cache / "answers", name, args.split, contexts, settings, args.budget
+        )
+    else:
+        run = load_run(args.retrieval)
+        if missing := sum(q.question_id not in run for q in questions):
+            raise SystemExit(f"{args.retrieval} has no retrieval for {missing} of the questions")
+        path = output_path(config.paths.cache / "answers", name, args.split, run, settings)
+        contexts = load_contexts(
+            {q.question_id: run[q.question_id] for q in questions}, settings.top_k
+        )
 
     if args.dry_run:
         print(format_plan(questions, contexts, settings, price, path))

@@ -8,6 +8,7 @@ from anthropic.types import Message
 
 from enterprise_qa import answering
 from enterprise_qa.answering import NO_ANSWER, UNKNOWN_BLOCK, Budget, Failure
+from enterprise_qa.chunking import Chunk
 from enterprise_qa.config import Answering, Price
 from enterprise_qa.schemas import Answer, ContextChunk, Question, Retrieval
 from enterprise_qa.spend import Ledger, SpendCapExceeded
@@ -327,3 +328,34 @@ def test_saved_answers_survive_unusual_line_separators(budget, tmp_path):
     path = tmp_path / "answers.jsonl"
     path.write_text(answer.model_dump_json() + "\n")
     assert answering.read_jsonl(path, Answer) == {"q1": answer}
+
+
+# --- Chunk contexts (Phase 3) ---
+
+
+def _chunk(id_: str, doc: str, tokens: int) -> Chunk:
+    return Chunk(chunk_id=id_, doc_id=doc, title=f"T {doc}", text=f"text of {id_}", tokens=tokens)
+
+
+def test_chunk_contexts_keep_rank_order_within_the_budget():
+    chunks = {
+        c.chunk_id: c
+        for c in (_chunk("a", "d1", 300), _chunk("b", "d2", 300), _chunk("c", "d1", 300))
+    }
+    contexts = answering.chunk_contexts({"q": ["b", "a", "c"]}, chunks, budget=600)
+    assert [c.chunk_id for c in contexts["q"]] == ["b", "a"]
+    assert contexts["q"][0].doc_id == "d2" and contexts["q"][0].title == "T d2"
+
+
+def test_chunk_contexts_reject_a_chunk_outside_the_set():
+    with pytest.raises(ValueError, match="not in the chunk set"):
+        answering.chunk_contexts({"q": ["missing"]}, {}, budget=600)
+
+
+def test_chunk_output_path_changes_with_the_chunks_shown(tmp_path):
+    settings = Answering(model="m", effort="low", top_k=5, max_output_tokens=100)
+    one = {"q": [ContextChunk(chunk_id="a", doc_id="d", title="t", text="x")]}
+    two = {"q": [ContextChunk(chunk_id="b", doc_id="d", title="t", text="x")]}
+    first = answering.chunk_output_path(tmp_path, "run", "dev", one, settings, 5_000)
+    assert first != answering.chunk_output_path(tmp_path, "run", "dev", two, settings, 5_000)
+    assert "-b5000-" in first.name
