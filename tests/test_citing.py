@@ -135,3 +135,22 @@ def test_rows_keep_the_last_try_per_question(tmp_path):
     rows = [citing.Quotes(question_id="q", error="boom"), citing.Quotes(question_id="q")]
     path.write_text("".join(r.model_dump_json() + "\n" for r in rows))
     assert citing.read_rows(path, citing.Quotes)["q"].error == ""
+
+
+def test_a_contradicted_condition_turns_the_answer_into_an_abstention():
+    s = Sentence(text="On Sundays.", citations=[cite("b#0", None)])
+    met = citing.Condition(condition="in Europe", status="met", evidence="eu-west-1")
+    gone = citing.Condition(condition="in the morning", status="contradicted", evidence="17:22")
+    unsaid = citing.Condition(condition="in March", status="not_stated", evidence="")
+    assert citing.decline_on_contradiction(answer(s), [met, unsaid]) == answer(s)
+    out = citing.decline_on_contradiction(answer(s), [met, gone])
+    assert out.abstained and out.sentences == [] and "17:22" in out.raw
+
+
+def test_conditions_request_shows_question_answer_and_cited_blocks():
+    s = Sentence(text="On Sundays.", citations=[cite("b#0", None)])
+    request = citing.conditions_request(answer(s), "When is the window?", "m", "low")
+    content = request["messages"][0]["content"]
+    assert content.startswith("Question: When is the window?")
+    assert "On Sundays." in content and '<block number="2">' in content
+    assert request["output_config"]["format"]["schema"] == citing.CONDITIONS_SCHEMA

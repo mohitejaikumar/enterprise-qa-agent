@@ -740,11 +740,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--repeat", type=int, default=1, metavar="N",
         help="the Nth answer to the same prompts, in its own file (regression suite)",
     )  # fmt: skip
-    parser.add_argument(
+    hide = parser.add_mutually_exclusive_group()
+    hide.add_argument(
         "--hide-evidence", action="store_true", help="hidden-evidence questions, gold hidden (D12)"
     )
+    hide.add_argument(
+        "--hide-all-evidence", action="store_true",
+        help="every dev question with gold documents, its gold hidden (E26)",
+    )  # fmt: skip
     args = parser.parse_args(argv)
-    if args.hide_evidence and (args.split != "dev" or not args.chunks):
+    if (args.hide_evidence or args.hide_all_evidence) and (args.split != "dev" or not args.chunks):
         raise SystemExit("--hide-evidence needs --chunks and the dev split")
 
     config = load_config()
@@ -757,6 +762,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.hide_evidence:
         questions = [q for q in questions if q.question_id in hidden]
         name += "-hidden"
+    if args.hide_all_evidence:
+        hidden = {q.question_id: q.gold_doc_ids for q in questions if q.gold_doc_ids}
+        questions = [q for q in questions if q.question_id in hidden]
+        name += "-hiddenall"
     if args.repeat > 1:
         name += f"-r{args.repeat}"
     if args.chunks:
@@ -765,7 +774,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise SystemExit(f"{args.retrieval} has no ranking for {missing} of the questions")
         chunks = {c.chunk_id: c for c in load_chunks(args.chunks)}
         wanted = {q.question_id: rankings[q.question_id] for q in questions}
-        if args.hide_evidence:
+        if args.hide_evidence or args.hide_all_evidence:
             wanted = hide_evidence(wanted, chunks, hidden)
         budget = args.budget or settings.context_tokens
         contexts = chunk_contexts(wanted, chunks, budget)

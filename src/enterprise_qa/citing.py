@@ -3,6 +3,7 @@
     uv run python -m enterprise_qa.citing quotes ANSWERS.jsonl             # B: drop failed quotes
     uv run python -m enterprise_qa.citing verify ANSWERS.jsonl [--dry-run] # C: LLM verifier
     uv run python -m enterprise_qa.citing attach ANSWERS.jsonl [--dry-run] # D: quotes afterwards
+    uv run python -m enterprise_qa.citing conditions ANSWERS.jsonl [--dry-run] # V: near matches
     uv run python -m enterprise_qa.citing flags ANSWERS.jsonl JUDGED.jsonl [--verdicts FILE]
 
 B. The answer cites with word-for-word quotes (`answering --style quotes`). The check is a
@@ -17,6 +18,9 @@ D. The answer is written as before, with block numbers (`--style markers`). A se
    Haiku the cited blocks and the sentences, and asks for a word-for-word quote per citation.
    The text never changes; a citation without a quote that passes the check would be shown
    without a snippet. The app can show the answer first and the snippets when this call returns.
+V. A second call lists the conditions the question sets (who, what, where, when) and checks each
+   against the blocks the answer cites. If one is contradicted, the answer was built from a near
+   match and becomes an abstention (E26).
 
 Each command writes a new answers file next to its input, with a suffix, so the judge scores it
 like any other run. `flags` scores the checks as detectors of the judge's verdicts on the
@@ -36,6 +40,7 @@ from pydantic import BaseModel
 
 from enterprise_qa.answering import Budget, call_model, connect, read_jsonl, worst_case_usd
 from enterprise_qa.config import load_config
+from enterprise_qa.data import load_questions
 from enterprise_qa.schemas import Answer, Citation
 from enterprise_qa.spend import Ledger
 
@@ -354,6 +359,96 @@ def attach_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
                     attach_request, read, workers, dry_run)  # fmt: skip
 
 
+# --- V: does the answer's source meet the question's conditions? ---
+
+CONDITIONS_PROMPT = """\
+You check whether an answer is about the thing the question asks about. The message holds the
+question, the answer, and the numbered blocks the answer cites.
+
+1. List each condition the question sets on what it asks about, in the question's own words:
+   who (company, customer, team, person), what (product, incident, ticket, document, version),
+   where (region, environment, location) and when (date, month, time of day).
+2. For each condition, read the cited blocks and give one status:
+   - met: the blocks show that what the answer is about meets the condition.
+   - contradicted: the blocks show that it does not. For example, the question asks about a
+     customer in Europe and the cited customer is in us-east-1.
+   - not_stated: the blocks do not say either way.
+3. Judge only these conditions, not whether the answer's facts are right. Use only the blocks.
+"""
+
+CONDITIONS_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "conditions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "condition": {"type": "string"},
+                    "status": {"type": "string", "enum": ["met", "contradicted", "not_stated"]},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["condition", "status", "evidence"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["conditions"],
+    "additionalProperties": False,
+}
+
+
+class Condition(BaseModel):
+    condition: str
+    status: str
+    evidence: str
+
+
+class Conditions(CallRow):
+    conditions: list[Condition] = []
+
+
+def conditions_request(answer: Answer, question: str, model: str, effort: str) -> dict[str, Any]:
+    blocks, _ = cited_blocks(answer)
+    content = f"Question: {question}\n\nAnswer:\n{answer.text}\n\n{blocks}"
+    return schema_request(model, effort, CONDITIONS_PROMPT, CONDITIONS_SCHEMA, content)
+
+
+def read_conditions(reply: str) -> list[Condition]:
+    return [Condition.model_validate(c) for c in json.loads(reply)["conditions"]]
+
+
+def decline_on_contradiction(answer: Answer, conditions: Sequence[Condition]) -> Answer:
+    """An answer whose source contradicts a condition of the question becomes an abstention.
+
+    The app would say the documents found do not cover the question and name what differs;
+    `raw` keeps that note.
+    """
+    broken = [c for c in conditions if c.status == "contradicted"]
+    if not broken or answer.abstained:
+        return answer
+    note = "; ".join(f"{c.condition}: {c.evidence}" for c in broken)
+    return answer.model_copy(update={"sentences": [], "abstained": True,
+                                     "raw": f"closest match differs. {note}"})  # fmt: skip
+
+
+def conditions_path(answers: Path) -> Path:
+    return answers.with_name(f"{answers.stem}.conditions.jsonl")
+
+
+def conditions_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
+    questions = {q.question_id: q.question for q in load_questions()}
+
+    def build(answer: Answer, model: str, effort: str) -> dict[str, Any]:
+        return conditions_request(answer, questions[answer.question_id], model, effort)
+
+    def read(reply: str, answer: Answer) -> dict[str, Any]:
+        return {"conditions": read_conditions(reply)}
+
+    return call_all("conditions", answers_path, conditions_path(answers_path), Conditions,
+                    build, read, workers, dry_run)  # fmt: skip
+
+
 def drop_unsupported(answer: Answer, verdicts: Sequence[str]) -> Answer:
     kept = [s for s, v in zip(answer.sentences, verdicts, strict=True) if v != "unsupported"]
     return answer.model_copy(update={"sentences": kept, "abstained": answer.abstained or not kept})
@@ -416,6 +511,10 @@ def main() -> None:
     attach.add_argument("answers", type=Path)
     attach.add_argument("--workers", type=int, default=6)
     attach.add_argument("--dry-run", action="store_true")
+    cond = commands.add_parser("conditions", help="V: decline when a condition is contradicted")
+    cond.add_argument("answers", type=Path)
+    cond.add_argument("--workers", type=int, default=6)
+    cond.add_argument("--dry-run", action="store_true")
     flags = commands.add_parser("flags", help="score the checks against the judge's verdicts")
     flags.add_argument("answers", type=Path)
     flags.add_argument("judged", type=Path)
@@ -437,6 +536,19 @@ def main() -> None:
             return drop_unsupported(answer, row.verdicts)
 
         write_variant(args.answers, "verify-drop", change)
+    elif args.command == "conditions":
+        out = conditions_all(args.answers, args.workers, args.dry_run)
+        if args.dry_run:
+            return
+        found = read_rows(out, Conditions)
+
+        def check(answer: Answer) -> Answer:
+            row = found.get(answer.question_id)
+            if row is None or row.error:
+                return answer  # a failed check leaves the answer as it was
+            return decline_on_contradiction(answer, row.conditions)
+
+        write_variant(args.answers, "conditions", check)
     elif args.command == "attach":
         out = attach_all(args.answers, args.workers, args.dry_run)
         if args.dry_run:

@@ -315,15 +315,17 @@ def _unfenced(text: str) -> str:
 
 def build_calls(
     answer: Answer, question: Question, model: str, official: bool = True, citations: bool = True,
-    facts: bool = True,
+    facts: bool = True, outcome: bool | None = None,
 ) -> dict[str, Call]:  # fmt: skip
     """Every call this answer needs, by name. An empty answer fails without a call.
 
     official=True, facts=False asks for correctness alone (the answer regression suite).
+    outcome defaults to citations; outcome=True with citations=False asks whether the answer
+    is full, partial or declines without judging its sentences (refusal studies).
     """
     calls: dict[str, Call] = {}
     text = _unfenced(answer_text(answer))
-    if citations and text and not answer.abstained:  # not one of the benchmark's metrics
+    if (citations if outcome is None else outcome) and text and not answer.abstained:
         data = {"question": question.question, "answer": text}
         prompt = prompts.OUTCOME.format(data=json.dumps(data, ensure_ascii=False))
         calls["outcome"] = request(model, "outcome", prompt)
@@ -727,7 +729,7 @@ class JudgedAnswer(BaseModel):
 
 def assemble(
     answer: Answer, question: Question, model: str, cache: Cache, official: bool = True,
-    citations: bool = True, facts: bool = True,
+    citations: bool = True, facts: bool = True, outcome: bool | None = None,
 ) -> JudgedAnswer:  # fmt: skip
     """Combine the cached verdicts of one answer into its scores."""
     gold = set(question.gold_doc_ids)
@@ -737,7 +739,9 @@ def assemble(
         gold_in_context=gold <= {c.doc_id for c in answer.context} if gold else None,
     )  # fmt: skip
     outputs: dict[str, Any] = {}
-    for name, call in build_calls(answer, question, model, official, citations, facts).items():
+    for name, call in build_calls(
+        answer, question, model, official, citations, facts, outcome
+    ).items():
         try:
             outputs[name] = cache.verdict(call)
         except JudgeError as e:
@@ -1314,6 +1318,7 @@ def judge_answers(args: argparse.Namespace, cache: Cache, ledger: Ledger) -> Non
         "official": args.metrics != "citations",
         "citations": args.metrics in ("all", "citations"),
         "facts": args.metrics in ("all", "official"),
+        "outcome": args.metrics in ("all", "citations", "refusals"),
     }
     calls: dict[str, Call] = {}
     for answer in answers:
@@ -1368,7 +1373,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         command.add_argument("--model", choices=config.judging.candidates, required=True)
         command.add_argument("--split", choices=["dev", "test"], default="dev")
         command.add_argument(
-            "--metrics", choices=["all", "official", "citations", "correctness"], default="all"
+            "--metrics",
+            choices=["all", "official", "citations", "correctness", "refusals"],
+            default="all",
         )
         command.add_argument("--limit", type=int, help="judge only the first N answers")
         if name != "report":
