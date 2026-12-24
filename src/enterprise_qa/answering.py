@@ -58,6 +58,24 @@ You answer questions about a company, using only the numbered context blocks in 
 - If the blocks do not contain the answer, reply with exactly {NO_ANSWER} and nothing else.
 """
 
+MATCH_RULES = """\
+- First check that the blocks are about the exact thing the question names: the same company,
+  customer, person, incident, ticket, product, version or date. A block about a similar but
+  different one does not answer the question.
+- If the blocks hold only such near matches, say in one sentence that they do not cover what was
+  asked. You may then name the closest match, saying plainly that it is a different one.
+"""
+
+
+def build_match_request(
+    question: str, chunks: Sequence[ContextChunk], settings: Answering
+) -> dict[str, Any]:
+    """The Phase 0 prompt plus a check that the blocks are about what was asked (E23)."""
+    request = build_request(question, chunks, settings)
+    request["system"] = SYSTEM_PROMPT + MATCH_RULES
+    return request
+
+
 MAX_PROMPT_TOKENS = 100_000  # the configured price holds only up to here
 OVERHEAD_TOKENS = 1_000  # allowance for tokens the API adds around our text
 CHARS_PER_TOKEN = 2.5  # Anthropic's rough figure for this tokenizer, used for estimates only
@@ -447,6 +465,7 @@ def answer_question(
 
 STYLES = {
     "markers": Style("markers", build_request, parse_reply),
+    "markers-match": Style("markers-match", build_match_request, parse_reply),
     "quotes": Style("quotes", build_quotes_request, parse_quotes_reply),
     "quotes-full": Style("quotes-full", build_quotes_full_request, parse_quotes_reply),
     "quotes-infer": Style("quotes-infer", build_quotes_infer_request, parse_quotes_reply),

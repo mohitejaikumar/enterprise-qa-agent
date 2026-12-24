@@ -383,3 +383,12 @@ def test_hide_evidence_removes_only_that_questions_gold_chunks():
     rankings = {"q1": ["g#0", "o#0", "g#1"], "q2": ["g#0", "o#0"]}
     out = answering.hide_evidence(rankings, chunks, {"q1": ("g",)})
     assert out == {"q1": ["o#0"], "q2": ["g#0", "o#0"]}
+
+
+def test_match_request_adds_the_near_match_rule_to_the_plain_prompt():
+    chunk = ContextChunk(chunk_id="c", doc_id="d", title="t", text="x")
+    settings = Answering(model="m", effort="low", top_k=5, max_output_tokens=100)
+    plain = answering.build_request("q", [chunk], settings)
+    match = answering.STYLES["markers-match"].build("q", [chunk], settings)
+    assert match["system"] == answering.SYSTEM_PROMPT + answering.MATCH_RULES
+    assert match["messages"] == plain["messages"]
