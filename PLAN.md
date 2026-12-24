@@ -1,8 +1,8 @@
 # Plan
 
 **Current phase:** 3, answers with enforced citations
-**Next gate:** F, citation enforcement
-**Phase 3 baseline:** E17 (correctness 0.810, faithfulness 0.910, citation precision 0.977, citation recall 0.812).
+**Next gate:** G, latency budget (Phase 4). Gate F done: A+D (D27)
+**Phase 3 baseline:** E17 (correctness 0.810, faithfulness 0.910, citation precision 0.977, citation recall 0.812). With D's quotes: 90.2% of cited sentences fully quoted (E21).
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
@@ -36,15 +36,15 @@
 
 ## Phase 3: Answers with enforced citations
 - [x] Baseline: Phase 2 stack, 5,000-token chunk context, prompt-only citations (E17)
-- [ ] Chunk ids in context, a citation and quote per sentence, unsupported sentences flagged
+- [x] Chunk ids in context, a citation and quote per sentence (E18-E21). A second call attaches the quotes (D); a citation without a passing quote is flagged as having no snippet
 - [ ] Recency for conflicting documents: each chunk's date in the context (D25)
 - [ ] "I don't know" behaviour: false refusals against hallucinations
-- [ ] **Gate F:** citation enforcement
+- [x] **Gate F:** citation enforcement. Plain answer first, then quotes from a second call (A+D, D27)
 - [ ] Answer regression suite: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money
 
 ## Phase 4: Deploy and measure latency
 - [ ] Full-corpus gate (D26): full run (~$10 Voyage), free partial run (BM25 + header + rerank), or deploy the subset with the gap stated
-- [ ] FastAPI backend, web UI with clickable citations, streaming
+- [ ] FastAPI backend, web UI with clickable citations, streaming; snippets arrive after the answer (D27), long answers split across parallel quote calls
 - [ ] Load test: P50/P95/P99 per stage and time to first token
 - [ ] **Gate G:** latency budget. Choose a host
 - [ ] Permissions: build a demo or write it up (open)

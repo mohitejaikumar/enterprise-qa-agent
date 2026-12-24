@@ -217,6 +217,33 @@ Gates A-G are open until eval numbers exist.
 - **Trade-offs accepted:** Phase 3's choices (context size, citation checks, refusals) are made on optimistic retrieval; with ten times more distractors, more answers will lack their documents, and "I don't know" will be needed more often than the subset shows. The claim "this stack works on 512K documents" cannot be made until the run.
 - **Consequences:** the subset stays the base for Phase 3. Before deployment, a gate decides between the full run (A), the free partial run (B), or deploying the subset with the gap stated. README and RESUME label every number with its corpus.
 
+## D27. Gate F: the plain answer first, then a second call attaches exact quotes (A+D) (2026-12-24)
+- **Question:** How should the answer's citations be enforced, so the user sees the exact source passage for each sentence without the answers getting worse?
+- **Options:**
+  - **A1:** the E17 prompt-only answer (block numbers per sentence), plus a fuzzy highlight in the app.
+  - **B variants:** the answer is written with a word-for-word quote per citation (structured outputs): B, B2 (completeness rule), B3 (leave to infer), B2 at medium effort, each with and without dropping failed quotes.
+  - **C:** an LLM verifier after the answer drops unsupported sentences.
+  - **A+D:** the E17 answer unchanged, then a second Haiku call finds a word-for-word quote for each citation.
+- **Evidence:** dev, gpt-6-luna live (E17-E21).
+  - E17 (A): correctness 0.810, completeness 0.761, faithfulness 0.910.
+  - Every B variant lost correctness: B −4, B2 −4, B3 −2.0, B2-medium −2.0. Completeness was below E17 with intervals below zero in all of them. Quoting made answers shorter (93-97 words against 132) and more literal.
+  - B2-medium had the best faithfulness (0.943), but answer P95 18.7 s.
+  - C's flags matched the judge poorly (precision 0.21, recall 0.36, E18).
+  - D: 90.2% of cited sentences got a passing quote for every chunk they cite (95.3% without 2 answers that ran out of tokens), and correctness stays 0.810. Strict citation precision was 0.906 and recall 0.754 (0.942 and 0.796 without those 2 answers). Snippet call P50 1.9 s, P95 13.3 s, $0.27 per 300 answers.
+  - The bar, set before the run, was at least 90% of cited sentences fully quoted.
+- **Choice:** A+D, chosen by the owner on the coding agent's recommendation.
+- **Why:** it is the only option that keeps E17's correctness and completeness and still shows exact snippets. Generating first and citing afterwards lets the model write the answer it would write anyway. Quotes are found for it, not the other way round.
+- **Trade-offs accepted:**
+  - Faithfulness stays at E17's 0.910. D shows evidence; it does not catch errors. Only 9% of the sentences it left unquoted were judged unsupported.
+  - A second call: about $0.0009 per answer and up to 13 s more at P95 before all snippets appear. The answer itself streams as before.
+  - 90.2% passed the 90% bar narrowly, after five quote variants were tried on the same dev set, so the test run may land below it.
+  - About 1 in 10 cited sentences shows a citation without a snippet. Most are absence statements ("the blocks do not say X") or partial support.
+- **Consequences:**
+  - The app streams the answer with block-number citations, then fills in snippets when the second call returns. A citation without a passing quote is shown as "no exact passage found", linking to the chunk.
+  - Phase 4 splits long answers across parallel quote calls, against the 2 truncated answers and the 13 s tail (Gate G measures it).
+  - Faithfulness work moves to the rest of Phase 3: "I don't know" behaviour, recency and query rewriting.
+  - The B and C code stays for comparison; the B styles are not used in the app.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 

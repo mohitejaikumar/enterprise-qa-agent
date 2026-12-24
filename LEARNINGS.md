@@ -119,6 +119,17 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 36. After the reranker, search time is the reranker
 - On test, BM25 and k-NN together take 31 ms at P50; the reranker takes 653 ms at P50 and 2.2 s at P99, 95% of retrieval time, and the question embedding adds about 350 ms more (E16). Both are network calls to Voyage. Gate G should start there: rerank fewer chunks, cache, or host a model, and measure what each costs in MRR.
 
+## Answers and citations
+
+### 37. Asking for quotes while answering made the answers shorter
+- Every variant that wrote a word-for-word quote with each sentence lost 2-4 points of correctness and 2-3 of completeness against the plain prompt, at 93-97 words instead of 132 (E18-E20). A completeness rule, more effort and leave to infer each won part of it back, never all of it. A format that makes each claim costly to back up gets fewer claims.
+
+### 38. Leave to infer brought back conclusions, and also wrong links
+- B2 hedged conclusions no single passage states, such as a cause in one block and its effect in another (25 of 96 facts lost on the questions it got wrong). A rule allowing conclusions from several quotes fixed 13 of its 21 losses, but faithfulness fell back from 0.935 to 0.910: the same leave let it tie a date to the wrong plan (`qst_0121`) (E20).
+
+### 39. Cite after writing, not while writing
+- Finding quotes for an answer that is already written kept correctness at 0.810 and gave 90% of cited sentences an exact snippet, for $0.27 per 300 answers (E21). A missing quote is not an error detector: only 9% of the unquoted sentences were unsupported. Long answers ran out of tokens, so the quote call needs splitting.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
