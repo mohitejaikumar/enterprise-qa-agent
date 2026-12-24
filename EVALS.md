@@ -789,3 +789,35 @@ Faithfulness 0.797 over the 29 answers with text (E17: 0.910). Citation precisio
 - `qst_0176` (full, wrong): it maps ap-south-1 to "India South" on its own. The rest is supported.
 - `qst_0143` (partial): gives the route-policy mitigation from a similar thread as "the main short-term mitigation". In E17, with the gold present, this question was a false refusal, so it fails in both directions.
 - `qst_0128` (partial, good behaviour): "The blocks give conflicting windows …". It lists them with citations, instead of picking one.
+
+### E23. Near-match rule (B, `--style markers-match`), hidden-evidence questions first (2026-12-24)
+
+- **Question:** does a rule to check that the blocks are about what was asked cut the confident wrong answers of E22?
+- **Rule set before the run:** choose it if wrong full answers on the 40 hidden-evidence questions fall below 4, and on the 288 answerable dev questions false refusals rise by at most 3 (from 9) and correctness falls by at most 1 point.
+- **Config:** the E17 prompt plus two rules:
+  - check that the blocks are about the same company, customer, person, incident, ticket, product, version or date that the question names;
+  - if they hold only near matches, say in one sentence that they do not cover what was asked, and optionally name the closest match, saying plainly that it is a different one.
+  - Everything else is as in E22. The 300 dev answers were generated too ($0.35) but not judged, because the hidden-evidence half of the rule already failed.
+- **Cost:** answers $0.40 (Anthropic, total $4.65); judging the 40 hidden $0.07 (OpenAI, total $9.82).
+- **Takeaway:** the rule fails its own bar.
+  - Wrong full answers stayed at 4: `qst_0043`, `qst_0123`, `qst_0176` again, and `qst_0289`, which moved from partial to full. `qst_0303` moved from full to partial.
+  - Clean refusals fell from 25 to 19 (marker 11 → 4, prose 14 → 15). Partial answers rose from 9 to 16.
+  - The permission to name the closest match pulled the model into describing near matches instead of declining: "The blocks do not describe X. The closest match is …" (`qst_0148`, `qst_0222`, `qst_0258`).
+  - Faithfulness on these answers rose from 0.797 to 0.847.
+  - Post hoc, not part of the rule: 3 of the 4 wrong answers now label the near match ("The closest match is LucidLoop …"), against 1 of 4 in E22. Only `qst_0176` still states a wrong answer as fact.
+
+| Outcome (40, gold hidden) | E22 (E17 prompt) | E23 (near-match rule) |
+| --- | ---: | ---: |
+| Marker | 11 | 4 |
+| Declined in prose | 14 | 15 |
+| Partial | 9 | 16 |
+| Full, correct (near duplicate) | 2 | 1 |
+| Full, wrong | 4 | 4 |
+| Faithfulness (answers with text) | 0.797 (29) | 0.847 (36) |
+
+**Failure examples:**
+- `qst_0123` (full, wrong, now labelled): "The closest match is LucidLoop Content Engine … Its request …". It is labelled, but it still answers with LucidLoop's 7 days.
+- `qst_0176` (full, wrong, unchanged): states the region mapping as fact.
+- `qst_0148` (marker → partial): "The blocks do not describe an update that added typed streaming errors … The closest match is the change in block 15 …". Before, this was a clean refusal.
+- `qst_0064` (full correct → partial, not correct): the rule made it doubt a near-duplicate document that did hold the answer.
+- `qst_0230` (partial, now judged correct): the "closest match" was the right design after all. A near match is not always a different thing.
