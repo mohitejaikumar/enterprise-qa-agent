@@ -1008,3 +1008,39 @@ Routes chosen: normal 190 sufficient, 48 candidates, 27 partial, 18 versions, 17
 - `qst_0143` (partial route): with the sibling chunks added, it now gives the MTU 1500 canary mitigation (correct). In E17 it refused.
 - Partial route losses `qst_0363`, `qst_0397`, `qst_0404`, `qst_0440`: more chunks of a matched document changed an answer that had been right.
 - Caveat: this is the eighth refusal variant tried on the same dev set, and the hidden set is built from it. The test split decides.
+
+### E29. Chunk-level retrieval metrics on the E17 contexts (2026-12-24, `3d32340`, `context_precision`, `context_recall`)
+
+- **Question:** Our retrieval metrics and the judge's "refusal with every gold document in the context" are document level. A document counts as found when any of its chunks is ranked. How much does that overstate what the answering model actually saw?
+- **Config:**
+  - The 288 dev questions with information facts, using the chunks the E17 answer saw (5,000-token budget, best first, about 15 chunks).
+  - **Chunk relevance (new, `context_precision`):** gpt-6-luna, effort low, reads the question, the gold answer and its facts, and the chunks in a hashed order. It marks each chunk relevant when it states information the gold answer uses, about the thing asked.
+  - Context precision is the RAGAS form: the mean of precision@i over the ranks of relevant chunks.
+  - Compared with the document view (a chunk counts when its document is gold) and a free word-overlap check (a gold-document chunk holding at least 60% of one fact's words).
+  - **Context recall (`context_recall`, Gate B's judge):** every fact found in the chunks shown. The judge's refusal report now reads it for chunk-level false refusals.
+- **Cost:** /bin/zsh.52 OpenAI for precision, of which /bin/zsh.26 was lost. The first run discarded every verdict, because the id check did not know the new output type; this is fixed and a test now covers it. Context recall /bin/zsh.20 (in E28). OpenAI total .05.
+- **Takeaway:** the document view overstates what was shown.
+  - The gold document was in the context for 93.4% of questions, but only 77.6% of answer facts were. Of 251 questions with every gold document shown, 92 lacked a fact and 16 lacked all of them.
+  - 30% of the gold-document chunks shown (330 of 1,113) hold nothing the answer needs.
+  - Precision@5 is 0.428 by chunk and 0.518 by document. The first chunk is right 92% of the time on both views, so the ranking's top is sound. What is lost is lower down, and in the parts of long documents that do not fit.
+  - False refusals in E17 are 3 by chunk, not 6 (every gold document shown) or 9 (all refusals).
+
+| View | n | precision@1 | precision@5 | precision@10 | context precision | MRR | any relevant |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Judge, by chunk** | 288 | 0.924 | **0.428** (0.40-0.46) | **0.273** | 0.882 (0.86-0.91) | 0.943 | 0.972 |
+| Gold document | 282 | 0.929 | 0.518 (0.48-0.55) | 0.347 | 0.848 (0.82-0.87) | 0.943 | 0.968 |
+| Word overlap (free) | 282 | 0.887 | 0.411 | 0.244 | 0.860 | 0.919 | 0.968 |
+
+| Recall | All | basic | semantic | project_related | completeness |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gold document in context | 0.934 | 0.990 | 0.907 | 0.764 | 0.583 |
+| **Answer facts in the chunks shown** | **0.776** | 0.880 | 0.636 | 0.545 | 0.581 |
+
+By question type, chunk precision@5 is furthest below the document view on basic (0.324 vs 0.448), conflicting_info (0.517 vs 0.767) and intra_document_reasoning (0.475 vs 0.625): long gold documents where one section answers. Context precision by chunk is higher than by document (0.882 vs 0.848), because the relevant chunks rank above the irrelevant chunks of the same gold document. 99 of 3,301 chunks from other documents were judged relevant (3%), mostly near duplicates or documents that repeat the fact. The word check agrees with the judge on 92.0% of chunks, so it is a usable free proxy for comparing runs.
+
+**Failure examples (where the document view and the judge disagree):**
+- `qst_0009` rank 2, gold document, not relevant: the EdgePath thread chunk states the competitor's offer, but not Redwood's alternative package that the question asks for.
+- `qst_0006` rank 2, gold document, not relevant: some edge cases of the failover spec, not the priority order.
+- `qst_0004` rank 9, gold document, not relevant: another part of the same Marketplace meeting.
+- `qst_0033` rank 2, other document, relevant: "Cascade's audit policy requires 400 days", a near duplicate that states the same fact.
+- `qst_0050` rank 7, other document, relevant: another document that repeats the opt-in header behaviour.

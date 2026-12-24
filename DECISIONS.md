@@ -265,6 +265,26 @@ Gates A-G are open until eval numbers exist.
   - Re-checked on all 282 answerable dev questions (E26), after the owner asked to solve it. The two baseline runs gave 9.2% and 14.2% wrong full answers. The conditions verifier V cut them only 15% and doubled false refusals (9 → 19), and effort medium did not change them. The E17 prompt stays.
   - A sufficiency check before the answer (E27) did the same: −13-15% wrong answers, false refusals 9 → 17. 22 of 26 wrong answers came from contexts it did not call insufficient, so what is left is mostly near duplicates that match the question's description, which no check of question and context can separate from the real document. In the app, the citation and snippet let the reader see which document the answer came from.
   - D27's quote call stays on top of the E17 answer.
+  - Partly replaced by D29: routes chosen before the answer act on the conflicts S finds.
+
+## D29. Near matches: a sufficiency check before the answer, and a list of candidates when several things fit (2026-12-24)
+- **Question:** Use the verdict of a check that runs before the answer (S2) to choose how the answer is written. When several different things fit the question, should the answer list them instead of picking one?
+- **Options:** the E17 answer alone (D28). Or S2 with any mix of four routes: list candidates; add the matched document's unseen chunks (partial); show dates for versions; abstain when nothing matches.
+- **Evidence (E28):** 282 hidden-evidence dev questions, two baseline runs, and 300 normal dev questions. Every route was scored alone and in every combination.
+  - **Candidates alone:** wrong full answers 26 → 13 and 40 → 22, about −45-50% (paired intervals −7.4 to −2.1 and −9.6 to −3.5 points). False refusals unchanged at 9 (3 at the chunk level, E29). Correctness 0.810 → 0.800 (−2.7 to +0.7).
+  - Abstaining on "insufficient" added false refusals (9 → 13), as with V and S. Partial rescued 3 refusals but lost 4 other answers. Versions had no measurable effect.
+  - The rule set before the run, at most +5 false refusals and −1 correctness point, passes for candidates alone, on its edge.
+- **Choice:** S2 followed by the candidates route. Every other verdict keeps the plain E17 answer.
+- **Why:** it is the first change in E22-E28 to cut confident wrong answers by more than rerun noise without adding refusals. It turns a confident pick into a list the reader can check against the citations, which suits enterprise search, where the user knows which customer they meant.
+- **Trade-offs accepted:**
+  - About 1 correctness point. Where one candidate was right, the judge does not credit a list (5 answers lost, 2 gained).
+  - Time to first token goes up by S2's latency, P50 2.8 s and P95 5.7 s, plus about $0.0012 per question.
+  - This is the eighth refusal variant tried on this dev set, and the hidden set is built from it. The Phase 3 test run decides whether it holds.
+- **Consequences:**
+  - The Phase 3 test run uses S2 + candidates on top of A+D (D27).
+  - Gate G must price S2's latency. One option: start the plain answer and S2 together, and switch to the candidates answer only when S2 says candidates (16% of normal dev questions), so the others pay nothing.
+  - The partial route (sibling chunks) is kept as code for later, because E29 shows 30% of gold-document chunks shown are irrelevant and 22% of answer facts are missing.
+  - D28's limit is narrowed, not removed: 4.6-7.8% wrong full answers on hidden evidence, down from 9.2-14.2%.
 
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.

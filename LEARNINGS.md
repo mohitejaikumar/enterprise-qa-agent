@@ -139,6 +139,12 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 42. Checks traded hallucinations for false refusals almost one for one
 - On 282 dev questions with their gold hidden, a conditions verifier after the answer (V) and a sufficiency judge before it (S) each cut confident wrong answers by about 15%. Each roughly doubled false refusals on normal questions (9 → 17-19) and cost 2 points of correctness (E26, E27). Two reruns of the unchanged system differed by 5 points in wrong answers, more than either check removed. The wrong answers that remained came from contexts that even S called sufficient or conflicting: near duplicates that fit the question's description. A check can only move along the trade-off; it cannot see an error the text does not show. Effort medium did not help either.
 
+### 43. Act on the conflict, do not hide it
+- After two checks failed (learning 42), their notes showed that the check before the answer had already seen the problem. In 9 of the wrong answers it said "conflicting", and the answer then picked one version anyway. Routing on that verdict, so that the answer lists the candidates with their citations, halved the wrong answers. False refusals stayed the same, and correctness fell 1 point (E28). The signal was in the pipeline; the policy threw it away. Read a check's reasons before tuning its threshold.
+
+### 44. "The gold document was in the context" is not "the answer was in the context"
+- Benchmarks label documents, so recall, precision and our refusal report all counted a document as present when any chunk of it was. A chunk judge showed that gold documents were in the context for 93.4% of questions, but only 77.6% of answer facts were. 30% of gold-document chunks shown held nothing the answer needed, and 3 of the 6 "false refusals with the evidence present" never saw the chunk with the answer (E29). Measure at the unit the model reads.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
