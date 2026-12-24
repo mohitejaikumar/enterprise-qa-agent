@@ -32,6 +32,7 @@ the judge's unsupported sentences were flagged.
 """
 
 import argparse
+import hashlib
 import json
 import threading
 from collections.abc import Callable, Mapping, Sequence
@@ -117,6 +118,13 @@ class CallRow(BaseModel):
     usd: float = 0.0
     latency_ms: float = 0.0
     error: str = ""
+    answer_hash: str = ""  # of the answer the call was about; empty in rows written before it
+
+
+def content_hash(answer: Answer) -> str:
+    """Changes when the answer's sentences, abstention or context change."""
+    content = answer.model_dump_json(include={"sentences", "abstained", "context"})
+    return hashlib.sha256(content.encode()).hexdigest()[:12]
 
 
 def read_rows[R: CallRow](path: Path, schema: type[R]) -> dict[str, R]:
@@ -177,15 +185,21 @@ def call_all[R: CallRow](
     """One call per answer with sentences (and abstentions, if asked); `read` turns the reply
     into the row's fields.
 
-    A rerun skips answers that have a row without an error.
+    A rerun skips answers that have a row without an error for the same answer. A row from
+    before answer_hash existed is trusted.
     """
     config = load_config()
     settings = config.answering
     price = config.prices[settings.model]
     answers = [a for a in read_jsonl(answers_path, Answer).values()
                if a.sentences or (abstentions and a.context)]  # fmt: skip
-    done = {r.question_id for r in read_rows(out, schema).values() if not r.error}
-    todo = [a for a in answers if a.question_id not in done]
+    rows = read_rows(out, schema)
+
+    def fresh(a: Answer) -> bool:
+        row = rows.get(a.question_id)
+        return bool(row and not row.error and row.answer_hash in ("", content_hash(a)))
+
+    todo = [a for a in answers if not fresh(a)]
     requests = {a.question_id: build(a, settings.model, settings.effort) for a in todo}
     if dry_run:
         chars = sum(len(r["system"]) + len(r["messages"][0]["content"]) for r in requests.values())
@@ -209,7 +223,7 @@ def call_all[R: CallRow](
         reply = "".join(b.text for b in message.content if b.type == "text")
         row = schema(question_id=answer.question_id, input_tokens=message.usage.input_tokens,
                      output_tokens=message.usage.output_tokens, usd=usd,
-                     latency_ms=latency_ms)  # fmt: skip
+                     latency_ms=latency_ms, answer_hash=content_hash(answer))  # fmt: skip
         try:
             if message.stop_reason != "end_turn":
                 raise ValueError(f"stop reason {message.stop_reason}")

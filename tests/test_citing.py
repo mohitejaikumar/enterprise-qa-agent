@@ -171,3 +171,25 @@ def test_sufficiency_request_shows_every_block_and_no_answer():
     content = citing.sufficiency_request(answer(s), "When?", "m", "low")["messages"][0]["content"]
     assert '<block number="1">' in content and '<block number="2">' in content
     assert "On Sundays." not in content and content.endswith("Question: When?")
+
+
+def test_a_rerun_calls_again_when_the_answer_changed(tmp_path, capsys):
+    a = answer(Sentence(text="Refunds take 30 days.", citations=[cite("c1", None)]))
+    path = tmp_path / "answers.jsonl"
+    path.write_text(a.model_dump_json() + "\n")
+    out = tmp_path / "rows.jsonl"
+
+    def build(ans, model, effort):
+        return citing.schema_request(model, effort, "s", {"type": "object"}, "x")
+
+    def run():
+        citing.call_all("k", path, out, citing.CallRow, build, lambda r, ans: {}, 1, True)
+        return capsys.readouterr().out.split(" of ")[0]
+
+    same = citing.CallRow(question_id=a.question_id, answer_hash=citing.content_hash(a))
+    out.write_text(same.model_dump_json() + "\n")
+    assert run() == "0"
+    out.write_text(same.model_copy(update={"answer_hash": "stale"}).model_dump_json() + "\n")
+    assert run() == "1"
+    out.write_text(citing.CallRow(question_id=a.question_id).model_dump_json() + "\n")
+    assert run() == "0"  # rows from before the hash are trusted
