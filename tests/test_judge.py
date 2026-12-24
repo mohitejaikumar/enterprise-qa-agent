@@ -739,3 +739,11 @@ def test_benchmark_metrics_alone_leave_out_our_refusal_check(cache):
     report = judge.format_report(judge.summarise([j]))
     assert j.errors == {} and "| correctness | 1.000" in report
     assert "refusals" not in report
+
+
+def test_correctness_only_skips_facts_and_completeness(cache):
+    ans = answer(("Refunds take 30 days.", ["a"]))
+    calls = judge.build_calls(ans, question(), MODEL, citations=False, facts=False)
+    assert list(calls) == ["correctness"]
+    j = judge.assemble(answer(), question(), MODEL, cache, citations=False, facts=False)
+    assert j.scores == {"correctness": (0, 1)} and j.facts == []

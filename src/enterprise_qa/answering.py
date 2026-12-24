@@ -737,6 +737,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--dry-run", action="store_true", help="show size and cost, call nothing")
     parser.add_argument(
+        "--repeat", type=int, default=1, metavar="N",
+        help="the Nth answer to the same prompts, in its own file (regression suite)",
+    )  # fmt: skip
+    parser.add_argument(
         "--hide-evidence", action="store_true", help="hidden-evidence questions, gold hidden (D12)"
     )
     args = parser.parse_args(argv)
@@ -753,6 +757,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.hide_evidence:
         questions = [q for q in questions if q.question_id in hidden]
         name += "-hidden"
+    if args.repeat > 1:
+        name += f"-r{args.repeat}"
     if args.chunks:
         rankings = load_rankings(args.retrieval)
         if missing := sum(q.question_id not in rankings for q in questions):

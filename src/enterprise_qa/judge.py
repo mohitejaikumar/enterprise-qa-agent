@@ -314,9 +314,13 @@ def _unfenced(text: str) -> str:
 
 
 def build_calls(
-    answer: Answer, question: Question, model: str, official: bool = True, citations: bool = True
-) -> dict[str, Call]:
-    """Every call this answer needs, by name. An empty answer fails without a call."""
+    answer: Answer, question: Question, model: str, official: bool = True, citations: bool = True,
+    facts: bool = True,
+) -> dict[str, Call]:  # fmt: skip
+    """Every call this answer needs, by name. An empty answer fails without a call.
+
+    official=True, facts=False asks for correctness alone (the answer regression suite).
+    """
     calls: dict[str, Call] = {}
     text = _unfenced(answer_text(answer))
     if citations and text and not answer.abstained:  # not one of the benchmark's metrics
@@ -330,7 +334,7 @@ def build_calls(
             candidate_answer=text,
         )
         calls["correctness"] = request(model, "correctness", prompt)
-        for i, fact in enumerate(question.answer_facts, start=1):
+        for i, fact in enumerate(question.answer_facts if facts else (), start=1):
             prompt = prompts.FACT.format(answer=text, statement=_unfenced(fact))
             calls[f"fact {i}"] = request(model, "fact", prompt)
     if not citations or answer.abstained or not answer.sentences:
@@ -723,7 +727,7 @@ class JudgedAnswer(BaseModel):
 
 def assemble(
     answer: Answer, question: Question, model: str, cache: Cache, official: bool = True,
-    citations: bool = True,
+    citations: bool = True, facts: bool = True,
 ) -> JudgedAnswer:  # fmt: skip
     """Combine the cached verdicts of one answer into its scores."""
     gold = set(question.gold_doc_ids)
@@ -733,7 +737,7 @@ def assemble(
         gold_in_context=gold <= {c.doc_id for c in answer.context} if gold else None,
     )  # fmt: skip
     outputs: dict[str, Any] = {}
-    for name, call in build_calls(answer, question, model, official, citations).items():
+    for name, call in build_calls(answer, question, model, official, citations, facts).items():
         try:
             outputs[name] = cache.verdict(call)
         except JudgeError as e:
@@ -745,28 +749,34 @@ def assemble(
     elif "outcome" in outputs:
         result.outcome = outputs["outcome"].outcome
     if official:
-        _add_official(result, answer, question, outputs)
+        _add_official(result, answer, question, outputs, facts)
     if citations and not answer.abstained:
         _add_citations(result, answer, outputs)
     return result
 
 
 def _add_official(
-    result: JudgedAnswer, answer: Answer, question: Question, outputs: Mapping[str, Any]
+    result: JudgedAnswer,
+    answer: Answer,
+    question: Question,
+    outputs: Mapping[str, Any],
+    facts: bool = True,
 ) -> None:
     empty = not answer_text(answer)
     if empty:
         result.correct, result.correct_reason = False, "empty answer"
     elif found := outputs.get("correctness"):
         result.correct, result.correct_reason = found.aligned == "yes", found.reason
+    if not result.failed("correctness"):
+        result.scores["correctness"] = (float(bool(result.correct)), 1)
+    if not facts:
+        return
     for i, fact in enumerate(question.answer_facts, start=1):
         found = outputs.get(f"fact {i}")
         contained = found.contained == "yes" if found else (False if empty else None)
         reason = found.reason if found else ""
         result.facts.append(JudgedFact(fact=fact, contained=contained, reason=reason))
 
-    if not result.failed("correctness"):
-        result.scores["correctness"] = (float(bool(result.correct)), 1)
     if not result.failed("completeness"):
         share = 0.0 if empty else 1.0  # the benchmark's score when a question has no facts
         if result.facts:
@@ -1300,7 +1310,11 @@ def judge_answers(args: argparse.Namespace, cache: Cache, ledger: Ledger) -> Non
     """The run, submit and report commands."""
     questions = {q.question_id: q for q in load_questions()}
     answers = load_answers(args.answers, args.split, args.limit)
-    wanted = {"official": args.metrics != "citations", "citations": args.metrics != "official"}
+    wanted = {
+        "official": args.metrics != "citations",
+        "citations": args.metrics in ("all", "citations"),
+        "facts": args.metrics in ("all", "official"),
+    }
     calls: dict[str, Call] = {}
     for answer in answers:
         built = build_calls(answer, questions[answer.question_id], args.model, **wanted)
@@ -1353,7 +1367,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         command.add_argument("answers", type=Path, help="JSONL file of answers")
         command.add_argument("--model", choices=config.judging.candidates, required=True)
         command.add_argument("--split", choices=["dev", "test"], default="dev")
-        command.add_argument("--metrics", choices=["all", "official", "citations"], default="all")
+        command.add_argument(
+            "--metrics", choices=["all", "official", "citations", "correctness"], default="all"
+        )
         command.add_argument("--limit", type=int, help="judge only the first N answers")
         if name != "report":
             command.add_argument("--dry-run", action="store_true", help="show the cost and stop")
