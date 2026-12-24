@@ -2,7 +2,7 @@
 
 **Current phase:** 3, answers with enforced citations
 **Next gate:** F, citation enforcement
-**In flight:** judge batch `batch_6b2c17e8980c81908600952415677ea9` (gpt-6-luna) on the Phase 3 baseline answers (`data/cache/answers/dev-dev-claude-haiku-5-5-low-b5000-d5544e4f9a.jsonl`), submitted 2026-12-24 00:20. Next: `python -m enterprise_qa.judge collect`, then `report`, log E17, present Gate F.
+**Phase 3 baseline:** E17 (correctness 0.810, faithfulness 0.910, citation precision 0.977, citation recall 0.812).
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
@@ -35,6 +35,7 @@
 - Full-corpus run moved to before deployment (D26)
 
 ## Phase 3: Answers with enforced citations
+- [x] Baseline: Phase 2 stack, 5,000-token chunk context, prompt-only citations (E17)
 - [ ] Chunk ids in context, a citation and quote per sentence, unsupported sentences flagged
 - [ ] Recency for conflicting documents: each chunk's date in the context (D25)
 - [ ] "I don't know" behaviour: false refusals against hallucinations

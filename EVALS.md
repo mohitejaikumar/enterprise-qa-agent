@@ -16,6 +16,8 @@
 | Same + Voyage rerank-3-lite on the top 100 (E13) | 0.934 | 0.927 | 0.905 |
 | Same on `blocks-400-extras`, metadata header in BM25 and the reranker (E15, D25) | 0.941 | 0.944 | 0.914 |
 
+**Answers, dev** (E17, Phase 2 stack, 5,000-token context, prompt-only citations): correctness 0.810, completeness 0.761, faithfulness 0.910, citation precision 0.977, citation recall 0.812 (E5: 0.587, 0.564, 0.894, 0.981, 0.773).
+
 **Test, 50K subset** (188 questions, run once at the end of Phase 2, E16): BM25 0.834 → fused 0.888 → final Phase 2 stack **0.955** recall@10, MRR 0.737 → 0.805 → **0.954**.
 
 On the 188 test questions the last row scores 0.888 recall@10 (BM25 0.834), E12.
@@ -543,4 +545,33 @@ E12's facts are against `whole`, E16's against `whole-extras`, so the facts colu
 Reranked minus fused, same chunk set: recall@10 +0.074 (+0.038 to +0.115), MRR +0.142 (+0.099 to +0.186), facts in 5,000 +0.075 (+0.045 to +0.109).
 
 Recall@10 by question type (fused → reranked): basic 0.943 → 0.986 (70), semantic 0.700 → 0.920 (50), completeness 0.814 → 0.902 (8), constrained 1.000 → 0.958 (12), project_related 0.881 → 0.865 (16); conflicting_info, intra_document_reasoning and miscellaneous 1.000 in both (8, 16, 8). As on dev, the reranker's gain is in reworded (semantic) questions, and it costs a little on multi-document project and constrained questions (learning 33).
+
+### E17. Phase 3 baseline: the Phase 2 stack feeds the Phase 0 prompt (2026-12-24, `a4953ee`)
+
+- **Config:** all 300 dev questions retrieved by `retrieve.py` (the D20-D25 stack, one question at a time). The best reranked chunks up to 5,000 tokens (about 15) go to Claude Haiku 5.5 at effort low with the unchanged Phase 0 prompt: numbered blocks, a citation per sentence, `ANSWER_NOT_IN_CONTEXT` when the blocks lack the answer. Only the context changed from E5. Judge: gpt-6-luna, live (a batch sat at 0 of 2,668 calls for 12 hours and was cancelled at no cost). Run: `python -m enterprise_qa.retrieve run --split dev`; `python -m enterprise_qa.answering data/cache/retrieve/dev.jsonl --chunks blocks-400-extras`; `python -m enterprise_qa.judge run ANSWERS --model gpt-6-luna`.
+- **Cost:** answers $0.35 (Anthropic); judging $0.60 live (OpenAI); retrieval within Voyage's free tokens. Answers at 2,000 and 8,000 tokens were generated too ($0.20 and $0.50) and not judged (DECISIONS Minor).
+- **Latency:** retrieval P50 1,123 ms, P95 2,088 ms, P99 2,759 ms (embed 390, BM25 37, k-NN 12, rerank 669 at P50); answer P50 2,724 ms, P95 7,169 ms.
+- **Takeaway:** better search alone lifted correctness from 0.587 to 0.810 (+0.223, +0.167 to +0.283, paired) and completeness from 0.564 to 0.761. Citation precision is already 0.977, above the 90% goal, with prompt-only citations. What is left for Gate F is faithfulness (0.910: about 1 claim in 11 is not supported by the context) and citation recall (0.812: about 1 claim in 5 is not fully covered by its citations).
+
+| Metric | E5 (BM25, whole documents) | E17 | 95% interval, E17 |
+| --- | ---: | ---: | --- |
+| Correctness | 0.587 | **0.810** | 0.767 to 0.853 |
+| Completeness | 0.564 | **0.761** | 0.723 to 0.799 |
+| Combined | 0.506 | 0.699 | 0.652 to 0.743 |
+| Faithfulness | 0.894 | 0.910 | 0.893 to 0.924 |
+| Citation precision | 0.981 | 0.977 | 0.968 to 0.984 |
+| Citation recall | 0.773 | 0.812 | 0.790 to 0.832 |
+
+By question type (correctness / completeness / faithfulness / citation recall): basic 0.933 / 0.871 / 0.944 / 0.806 (105); semantic 0.733 / 0.626 / 0.841 / 0.774 (75); intra_document_reasoning 0.875 / 0.871 / 0.849 / 0.833 (24); project_related 0.417 / 0.468 / 0.923 / 0.833 (24); constrained 0.944 / 0.867 / 0.955 / 0.811 (18); completeness 0.333 / 0.497 / 0.921 / 0.821 (12); conflicting_info 0.750 / 0.842 / 0.948 / 0.810 (12); info_not_found 1.000 / 1.000 (12); miscellaneous 1.000 / 0.835 (12); high_level 0.833 / 0.689 (6). Multi-document questions (project_related, completeness) are now the weak spot, as in retrieval (learning 33).
+
+Refusals: of 288 answerable questions, 224 full answers, 55 partial, 4 declined in prose and 5 with the marker; 9 false refusals, 6 of them with every gold document in the context. Of the 12 unanswerable questions, 5 used the marker, 6 declined in prose, 1 answered partly, and none was answered wrongly. (The 300 dev questions include 18 without gold documents: these 12 unanswerable ones and 6 high_level ones. An earlier count of marker use on "18 no-answer questions" mixed the two groups.)
+
+Where the gold evidence was: all of it in the context for 251 questions (219 correct), not all of it for 31 (7 correct), none listed for 18 (17 correct).
+
+**Failure examples:**
+- `qst_0014` (basic, unsupported claim): "Priya Raman said they … roll back manually." In the call, Jake, not Priya, said rollback was manual. Attribution across speakers in a transcript.
+- `qst_0003` (basic, unsupported claim): the answer says the acceptance criteria are "in the first block"; they are in block 9. The model describes the context instead of answering from it.
+- `qst_0053` (basic, bad citation): a cited chunk contradicts the sentence: it says `route_id` may be dropped entirely over the cap, while the sentence says the remainder goes to `__other__`.
+- `qst_0143` (basic, false refusal): the marker, although every gold document was in the context.
+- `qst_0043` (basic, incorrect): a different cause and mitigation from the gold answer; the tenant-32 burst and KV-cache churn are missing.
 
