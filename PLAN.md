@@ -38,7 +38,7 @@
 - [x] Baseline: Phase 2 stack, 5,000-token chunk context, prompt-only citations (E17)
 - [x] Chunk ids in context, a citation and quote per sentence (E18-E21). A second call attaches the quotes (D); a citation without a passing quote is flagged as having no snippet
 - [ ] Recency for conflicting documents: each chunk's date in the context (D25)
-- [ ] "I don't know" behaviour: false refusals against hallucinations
+- [x] "I don't know" behaviour: false refusals against hallucinations. Hidden-evidence: 25 of 40 refuse, 4 wrong; two prompt rules did not help, E17 prompt kept (E22-E24, D28)
 - [x] **Gate F:** citation enforcement. Plain answer first, then quotes from a second call (A+D, D27)
 - [ ] Answer regression suite: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money
 

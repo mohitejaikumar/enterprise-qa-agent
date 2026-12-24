@@ -244,6 +244,26 @@ Gates A-G are open until eval numbers exist.
   - Faithfulness work moves to the rest of Phase 3: "I don't know" behaviour, recency and query rewriting.
   - The B and C code stays for comparison; the B styles are not used in the app.
 
+## D28. "I don't know": keep the E17 prompt; wrong answers from near matches are a known limit (2026-12-24)
+- **Question:** Should the prompt check that the blocks are about the exact company, incident or product asked about, so the model declines on near matches instead of answering from them?
+- **Options:** A, the E17 prompt; B, a near-match check that allows naming the closest match; B-strict, the same check, with near matches sent to the marker.
+- **Evidence:** the 40 hidden-evidence dev questions (D12), gold documents taken out of the ranking (E22-E24).
+  - E17 prompt: 25 clean refusals, 9 partial, 4 wrong full answers.
+  - B: 19, 16, 4.
+  - B-strict: 21, 14, 4.
+  - Normal dev with the E17 prompt: 9 false refusals of 288 (3.1%), and 0 of 12 unanswerable questions answered wrongly.
+  - Each rule needed wrong answers below 4 to go on to the dev check. Neither got there. The 4 wrong answers changed from run to run, with 7 questions involved, and 6-10 questions flipped between refusing and answering across runs.
+- **Choice:** A, by the rule the owner agreed before E24: if B-strict fails, keep the E17 prompt.
+- **Why:** neither rule lowered wrong answers beyond run-to-run noise, and both lowered clean refusals. B-strict also refused a near-duplicate that held the right answer (`qst_0033`). A prompt is the wrong lever at this model and effort.
+- **Trade-offs accepted:**
+  - About 1 in 10 questions whose documents search cannot find gets a confident answer about a similar company or incident.
+  - On the full corpus (D26), more questions will lack their documents, so this will happen more often there than on the subset.
+- **Consequences:**
+  - The README states the limit with the E22 numbers.
+  - Levers not tried: the reranker's top score as a "nothing relevant" signal, effort medium, and showing the question's named entities next to the blocks. These are candidates for Gate G or later work, not Phase 3.
+  - The 300 dev answers with B (E23) were generated but not judged.
+  - D27's quote call stays on top of the E17 answer.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 

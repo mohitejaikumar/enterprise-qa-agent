@@ -821,3 +821,31 @@ Faithfulness 0.797 over the 29 answers with text (E17: 0.910). Citation precisio
 - `qst_0148` (marker → partial): "The blocks do not describe an update that added typed streaming errors … The closest match is the change in block 15 …". Before, this was a clean refusal.
 - `qst_0064` (full correct → partial, not correct): the rule made it doubt a near-duplicate document that did hold the answer.
 - `qst_0230` (partial, now judged correct): the "closest match" was the right design after all. A near match is not always a different thing.
+
+### E24. Strict near-match rule (B-strict, `--style markers-strict`), hidden-evidence questions (2026-12-24)
+
+- **Question:** E23's leave to name the closest match pulled the model into describing near matches. Without that leave, do the wrong answers fall?
+- **Rule:** the same as E23. Below 4 wrong full answers on the 40 hidden-evidence questions, then the dev check. Agreed before the run: if this fails too, keep the E17 prompt.
+- **Config:** the E17 prompt plus the same check as E23. If the blocks hold only near matches, reply with exactly the marker and do not describe them.
+- **Cost:** answers $0.05 (Anthropic, total $4.69); judging $0.07 (OpenAI, total $9.89).
+- **Takeaway:** fails. Wrong full answers were 4 again, and clean refusals 21 (E22: 25). The marker was used 17 times (E22: 11), but 14 answers were partial.
+  - Across E22, E23 and E24, every run had exactly 4 wrong full answers, but not the same 4. 7 questions were wrong in at least one run; only `qst_0123` and `qst_0176` were wrong in all three.
+  - Between any two of the runs, 6-10 of the 40 questions flip between refusing and answering.
+  - With 40 questions, a prompt rule has not moved the count beyond what reruns move it. The model at effort low does not seem to run the check.
+
+| Outcome (40, gold hidden) | E22 | E23 (near-match, closest match allowed) | E24 (strict) |
+| --- | ---: | ---: | ---: |
+| Marker | 11 | 4 | 17 |
+| Declined in prose | 14 | 15 | 4 |
+| Partial | 9 | 16 | 14 |
+| Full, correct | 2 | 1 | 1 |
+| Full, wrong | 4 | 4 | 4 |
+| Faithfulness | 0.797 | 0.847 | 0.831 |
+| Citation precision | 0.930 | 0.884 | 0.991 |
+
+**Failure examples:**
+- `qst_0123` (wrong in all three runs): "The requested proof-of-concept duration was 7 days. The company is LucidLoop Content Engine …". It names a company the question did not ask about, and still answers.
+- `qst_0176` (wrong in all three): reservations and regions for the H200 are stated as fact, with an assumed region mapping.
+- `qst_0095` (declined in E22, full and wrong here): it lists five prompt families from a similar synthetic-workload document.
+- `qst_0033` (full and correct in E22, declined here): the near-duplicate that held the answer is now refused. The strict rule also costs right answers.
+- `qst_0086` (partial → marker): the rule worked as meant.

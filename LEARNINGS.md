@@ -130,6 +130,9 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 39. Cite after writing, not while writing
 - Finding quotes for an answer that is already written kept correctness at 0.810 and gave 90% of cited sentences an exact snippet, for $0.27 per 300 answers (E21). A missing quote is not an error detector: only 9% of the unquoted sentences were unsupported. Long answers ran out of tokens, so the quote call needs splitting.
 
+### 40. A prompt rule did not stop answers about the wrong company
+- With the gold documents hidden, the E17 prompt gave 4 of 40 confident wrong answers, built from a similar company or incident. A near-match check gave 4 again, and so did a strict one. Each run had 4, but 7 questions took turns, and 6-10 questions flipped between refusing and answering from run to run. Leave to "name the closest match" made it worse: the model described near matches instead of declining. Measure rerun noise before reading a change of one or two answers (E22-E24).
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
