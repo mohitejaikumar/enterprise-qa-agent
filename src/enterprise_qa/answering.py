@@ -6,6 +6,11 @@ tokens (Phase 3). Only the prompt asks for citations and honesty; nothing checks
 
     uv run python -m enterprise_qa.answering RUN.jsonl [--split dev|test]
         [--chunks STRATEGY --budget TOKENS] [--limit N | --ids FILE] [--workers 4] [--dry-run]
+        [--hide-evidence]
+
+--hide-evidence asks only the hidden-evidence questions (D12), with the chunks of their gold
+documents taken out of the ranking, so the context is what search would find if those
+documents did not exist. The right reply is then "I don't know".
 
 Answers go to data/cache/answers/, with unresolved failures beside them in *.failures.jsonl.
 A rerun skips answered questions and retries failed ones.
@@ -35,7 +40,7 @@ from enterprise_qa.chunk_eval import fill_budget
 from enterprise_qa.chunking import STRATEGIES, Chunk, load_chunks
 from enterprise_qa.config import ROOT, Answering, Price, load_config
 from enterprise_qa.data import iter_documents, load_questions
-from enterprise_qa.eval_sets import load_split
+from enterprise_qa.eval_sets import load_hidden_evidence, load_split
 from enterprise_qa.retrieval_metrics import load_run, percentile
 from enterprise_qa.schemas import Answer, Citation, ContextChunk, Question, Retrieval, Sentence
 from enterprise_qa.spend import Ledger, SpendCapExceeded
@@ -487,6 +492,19 @@ def chunk_contexts(
     return contexts
 
 
+def hide_evidence(
+    rankings: Mapping[str, Sequence[str]],
+    chunks: Mapping[str, Chunk],
+    hidden: Mapping[str, Iterable[str]],
+) -> dict[str, list[str]]:
+    """Each ranking without the chunks of the documents hidden for its question."""
+    out = {}
+    for id_, ranked in rankings.items():
+        gone = set(hidden.get(id_, ()))
+        out[id_] = [c for c in ranked if chunks[c].doc_id not in gone]
+    return out
+
+
 def chunk_output_path(
     directory: Path,
     name: str,
@@ -680,7 +698,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--effort", choices=("low", "medium", "high"), help="override the config effort"
     )
     parser.add_argument("--dry-run", action="store_true", help="show size and cost, call nothing")
+    parser.add_argument(
+        "--hide-evidence", action="store_true", help="hidden-evidence questions, gold hidden (D12)"
+    )
     args = parser.parse_args(argv)
+    if args.hide_evidence and (args.split != "dev" or not args.chunks):
+        raise SystemExit("--hide-evidence needs --chunks and the dev split")
 
     config = load_config()
     settings, price = config.answering, config.prices[config.answering.model]
@@ -688,12 +711,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         settings = settings.model_copy(update={"effort": args.effort})
     questions = choose_questions(load_questions(), load_split()[args.split], args.limit, args.ids)
     name = args.retrieval.stem
+    hidden = {h.question_id: h.hidden_doc_ids for h in load_hidden_evidence()}
+    if args.hide_evidence:
+        questions = [q for q in questions if q.question_id in hidden]
+        name += "-hidden"
     if args.chunks:
         rankings = load_rankings(args.retrieval)
         if missing := sum(q.question_id not in rankings for q in questions):
             raise SystemExit(f"{args.retrieval} has no ranking for {missing} of the questions")
         chunks = {c.chunk_id: c for c in load_chunks(args.chunks)}
         wanted = {q.question_id: rankings[q.question_id] for q in questions}
+        if args.hide_evidence:
+            wanted = hide_evidence(wanted, chunks, hidden)
         budget = args.budget or settings.context_tokens
         contexts = chunk_contexts(wanted, chunks, budget)
         path = chunk_output_path(

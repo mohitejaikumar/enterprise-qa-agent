@@ -370,3 +370,16 @@ def test_quotes_infer_request_extends_quotes_full() -> None:
     assert infer["max_tokens"] == full["max_tokens"]
     assert infer["output_config"] == full["output_config"]
     assert answering.STYLES["quotes-infer"].parse is answering.parse_quotes_reply
+
+
+def test_hide_evidence_removes_only_that_questions_gold_chunks():
+    from enterprise_qa.chunking import Chunk
+
+    def chunk(chunk_id: str) -> Chunk:
+        doc = chunk_id.split("#")[0]
+        return Chunk.model_construct(chunk_id=chunk_id, doc_id=doc, title="t", text="x")
+
+    chunks = {c: chunk(c) for c in ("g#0", "g#1", "o#0")}
+    rankings = {"q1": ["g#0", "o#0", "g#1"], "q2": ["g#0", "o#0"]}
+    out = answering.hide_evidence(rankings, chunks, {"q1": ("g",)})
+    assert out == {"q1": ["o#0"], "q2": ["g#0", "o#0"]}
