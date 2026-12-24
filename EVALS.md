@@ -575,3 +575,48 @@ Where the gold evidence was: all of it in the context for 251 questions (219 cor
 - `qst_0143` (basic, false refusal): the marker, although every gold document was in the context.
 - `qst_0043` (basic, incorrect): a different cause and mitigation from the gold answer; the tenant-32 burst and KV-cache churn are missing.
 
+### E18. Gate F: quoted citations (B) and an LLM verifier (C) (2026-12-24, `8c632ab`)
+
+- **Config:** same retrieval and 5,000-token context as E17, dev, judged by gpt-6-luna live.
+  - **B, quotes:** `answering --style quotes`. Structured outputs (JSON schema) ask for each sentence with its blocks and a word-for-word quote per block; otherwise the E17 rules. `max_tokens` 4,000.
+  - **B-drop:** `citing quotes` removes citations whose quote is not word for word in the chunk (the judge's own rule) and sentences left without any.
+  - **C-drop:** `citing verify` runs Claude Haiku 5.5 (effort low) over each E17 answer, showing only the cited blocks; sentences it calls unsupported, including any without a citation, are removed.
+- **Cost:** answers B $0.41, verifier $0.12 (Anthropic); judging $0.74 for the three (OpenAI).
+- **Latency:** B answers P50 3,547 ms, P95 10,111 ms (E17: 2,724 and 7,169). The verifier adds one call per answer (not timed here).
+- **Takeaway:** neither enforcement beat the plain prompt on the answers themselves.
+  - Quotes raised citation recall from 0.812 to 0.926 and faithfulness slightly (0.910 to 0.922). But answers became 42% shorter (77 words against 132), and correctness fell 5 points and completeness 8.
+  - The verifier removed 154 sentences, most of them true: correctness fell 5 points.
+  - Citation precision is 0.98-0.99 in every row, so the 90% goal does not separate the options.
+
+| Run | Correctness | Completeness | Faithfulness | Citation precision | Citation recall | Words per answer |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| E17, prompt only | **0.810** | **0.761** | 0.910 | 0.977 | 0.812 | 132 |
+| B, quotes | 0.759 | 0.683 | **0.922** | 0.984 | 0.926 | 77 |
+| B-drop | 0.759 | 0.679 | 0.920 | **0.993** | **0.933** | 77 |
+| C-drop, verifier | 0.763 | 0.730 | 0.913 | 0.978 | 0.860 | 125 |
+
+Minus E17, paired 95% intervals:
+
+| Run | Correctness | Completeness |
+| --- | --- | --- |
+| B | −0.050 (−0.084 to −0.020) | −0.079 (−0.105 to −0.055) |
+| B-drop | −0.050 (−0.084 to −0.020) | −0.083 (−0.109 to −0.059) |
+| C-drop | −0.047 (−0.077 to −0.020) | −0.031 (−0.049 to −0.013) |
+
+**Notes:**
+- **B, failures:** 1 of 300 answers ran out of output tokens, because the JSON with quotes is long.
+- **B, the quote check:** quotes were almost always exact; the check changed 11 answers and removed 7 sentences.
+- **B, by question type:** correctness fell most on constrained (0.944 to 0.722) and project_related (0.417 to 0.292) questions. 20 answers went from correct to incorrect, and 5 the other way.
+- **B, refusals:** 10 of 12 unanswerable questions used the marker (E17: 5). 11 false refusals (E17: 9).
+- **C, the verifier as a detector,** against the judge's verdicts on E17 claims:
+  - It called 150 sentences unsupported. The judge called 130 of those supported, and 112 of the 130 were true sentences without a citation.
+  - It caught 20 of the judge's 194 unsupported claims: precision 0.13, recall 0.10.
+  - With partial counted as a flag: precision 0.21, recall 0.36.
+
+**Failure examples (B):**
+- `qst_0020` (basic, incorrect): the shorter answer covers an explicit null but leaves out what happens when the field is omitted.
+- `qst_0117` (basic, incorrect): the target quarters are right, but the rollout milestones are left out.
+- `qst_0145` (basic, incorrect): "Letter of Agreement" for "Letter of Authorization".
+- `qst_0004` (basic, bad citation): one quote is not word for word in its chunk.
+- `qst_0038` (basic, false refusal): it declined, though every gold document was in the context.
+
