@@ -262,6 +262,7 @@ Gates A-G are open until eval numbers exist.
   - The README states the limit with the E22 numbers.
   - Levers not tried: the reranker's top score as a "nothing relevant" signal, effort medium, and showing the question's named entities next to the blocks. These are candidates for Gate G or later work, not Phase 3.
   - The 300 dev answers with B (E23) were generated but not judged.
+  - Re-checked on all 282 answerable dev questions (E26), after the owner asked to solve it. The two baseline runs gave 9.2% and 14.2% wrong full answers. The conditions verifier V cut them only 15% and doubled false refusals (9 → 19), and effort medium did not change them. The E17 prompt stays.
   - D27's quote call stays on top of the E17 answer.
 
 ## Open

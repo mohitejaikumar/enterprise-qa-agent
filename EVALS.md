@@ -878,3 +878,41 @@ By type (pass^5 of n, mixed): basic 89/105, 13 mixed; semantic 47/75, 11; intra_
 **Failure examples (unstable questions):**
 - 25 questions pass 4 of 5 runs. They are mostly basic and semantic, and they fail on a run that leaves out one fact or hedges.
 - `project_related`: only 4 of 24 are always right, and 9 are mixed. Answers to multi-part questions vary in which parts they cover.
+
+### E26. Near matches on all 282 answerable dev questions: baseline twice, a conditions verifier (V) and effort medium (M) (2026-12-24, `ff48f62`)
+
+- **Question:** E22-E24 had only 40 questions. With every answerable dev question's gold documents hidden, does a check of the question's conditions, or more effort, cut confident wrong answers without adding false refusals?
+- **Rule set before the run:** choose a candidate if both hold:
+  - on the hidden set, wrong full answers fall by at least a third, with a paired interval below zero;
+  - on the normal set, false refusals rise by at most 5 (from 9 of 288) and correctness falls by at most 1 point.
+- **Config:**
+  - **Hidden set:** `answering --hide-all-evidence`. Each of the 282 dev questions with gold documents is asked with those documents' chunks taken out of its cached ranking. E17 prompt, effort low, run twice (r1, r2).
+  - **V:** `citing conditions`. A second Haiku call (effort low) lists the question's conditions (who, what, where, when) and marks each met, contradicted or not stated in the blocks the answer cites. An answer with any contradicted condition becomes an abstention.
+    - Run on both hidden baselines and on E17's normal answers. The normal effect is therefore exact: it removes only answers, with no rerun noise.
+  - **M:** answering at effort medium, on the hidden set and the 300 normal questions.
+  - Judged with `judge run --metrics refusals` (correctness and full/partial/declined, gpt-6-luna live). Missing answers count as wrong.
+- **Cost:** answers $1.48 and V $0.41 (Anthropic, total $8.00); judging $0.38 (OpenAI, total $10.23).
+- **Latency:**
+  - Hidden answer P95: 8.1-8.3 s at low, 10.8 s at medium.
+  - Normal answer P95: 8.3 s at medium (E17: 7.2 s).
+  - V is a second call of about 1-2 s.
+- **Takeaway:** neither passes.
+  - **Reruns:** the two baseline runs of the same system differ significantly. Wrong full answers were 26 against 40 (9.2% against 14.2%), paired difference +5.0 points (+1.1 to +8.9). Run-to-run noise in this rate is as large as any effect we are looking for.
+  - **V:** cuts wrong full answers by only 15% (26 → 22, 40 → 34; intervals −2.8 to −0.4 and −3.9 to −0.7 points), short of the third. On normal questions it doubles false refusals (9 → 19, 15 of them with every gold document in the context) and lowers correctness by 2.0 points (−3.7 to −0.7).
+    - Of the 61-68 hidden answers it turned into abstentions, most were partial answers that already said what was missing.
+    - As a soft warning on normal answers it flags 14, of which 5 are wrong (36%, against 19% of all answers). It catches 5 of the 57 wrong answers.
+  - **M:** no change on the hidden set (28 wrong full answers against 26). On normal questions: correctness 0.823, at the top of the five-run range from E25 (0.783-0.820); 10 false refusals; 2 answers ran out of tokens.
+  - A hard veto from a second check trades hallucinations for false refusals almost one for one, as the literature warns. More effort does not make the model check what it is answering about.
+
+| Run | Hidden: refused | Hidden: wrong full | Normal: correctness | Normal: false refusals |
+| --- | ---: | ---: | ---: | ---: |
+| E17 prompt, low, r1 | 121 (42.9%) | 26 (9.2%) | 0.810 | 9 / 288 |
+| E17 prompt, low, r2 | 116 (41.1%) | 40 (14.2%) | – | – |
+| V on r1 / r2 / E17 | 161 / 167 | 22 / 34 | 0.790 | 19 / 288 |
+| M, effort medium | 121 (42.9%) | 28 (9.9%) | 0.823 (298 answers) | 10 / 286 |
+
+Hidden outcomes, r1: 77 marker, 44 declined, 133 partial, 28 full; correct 7, from near duplicates. Unanswerable questions answered wrongly: 0 of 12 in every normal run.
+
+**Failure examples:**
+- `qst_0038`, `qst_0122`, `qst_0185`, `qst_0240`, `qst_0254`, `qst_0455` (normal, correct in E17): V found a condition "contradicted" and declined. These are the false refusals a hard veto adds.
+- The baseline r1 against r2: 14 more wrong full answers in r2 with nothing changed. On the 40-question set this was invisible, at about 1-2 questions.
