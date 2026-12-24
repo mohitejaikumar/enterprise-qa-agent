@@ -2,6 +2,7 @@
 
     uv run python -m enterprise_qa.citing quotes ANSWERS.jsonl             # B: drop failed quotes
     uv run python -m enterprise_qa.citing verify ANSWERS.jsonl [--dry-run] # C: LLM verifier
+    uv run python -m enterprise_qa.citing attach ANSWERS.jsonl [--dry-run] # D: quotes afterwards
     uv run python -m enterprise_qa.citing flags ANSWERS.jsonl JUDGED.jsonl [--verdicts FILE]
 
 B. The answer cites with word-for-word quotes (`answering --style quotes`). The check is a
@@ -12,6 +13,10 @@ B. The answer cites with word-for-word quotes (`answering --style quotes`). The 
 C. A second model (Claude Haiku 5.5) reads each answer's sentences with the blocks they cite and
    calls each one supported, partial, unsupported or no_claim. Unsupported sentences are removed.
    Partial ones stay and would be flagged in the app.
+D. The answer is written as before, with block numbers (`--style markers`). A second call shows
+   Haiku the cited blocks and the sentences, and asks for a word-for-word quote per citation.
+   The text never changes; a citation without a quote that passes the check would be shown
+   without a snippet. The app can show the answer first and the snippets when this call returns.
 
 Each command writes a new answers file next to its input, with a suffix, so the judge scores it
 like any other run. `flags` scores the checks as detectors of the judge's verdicts on the
@@ -22,7 +27,7 @@ the judge's unsupported sentences were flagged.
 import argparse
 import json
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -35,7 +40,7 @@ from enterprise_qa.schemas import Answer, Citation
 from enterprise_qa.spend import Ledger
 
 VERDICTS = ("supported", "partial", "unsupported", "no_claim")
-VERIFY_MAX_TOKENS = 4_000
+SECOND_CALL_MAX_TOKENS = 4_000
 
 VERIFY_PROMPT = """\
 You check an answer against its sources. The message holds numbered context blocks, then the
@@ -91,20 +96,31 @@ def drop_failed_quotes(answer: Answer) -> Answer:
     return answer.model_copy(update={"sentences": kept, "abstained": answer.abstained or not kept})
 
 
-# --- C: verifier ---
+# --- Model calls over answers (C and D) ---
 
 
-class Verdicts(BaseModel):
+class CallRow(BaseModel):
+    """One second call about one answer, with its cost. A failed call keeps its error."""
+
     question_id: str
-    verdicts: list[str]  # one per sentence of the answer, in order
     input_tokens: int = 0
     output_tokens: int = 0
     usd: float = 0.0
+    latency_ms: float = 0.0
     error: str = ""
 
 
-def verify_request(answer: Answer, model: str, effort: str) -> dict[str, Any]:
-    """Only the cited blocks are shown, under their numbers in the answer's context."""
+def read_rows[R: CallRow](path: Path, schema: type[R]) -> dict[str, R]:
+    """The last row per question, so a retried error replaces the failed one."""
+    if not path.exists():
+        return {}
+    rows = (schema.model_validate_json(line) for line in path.read_text().splitlines() if line)
+    return {r.question_id: r for r in rows}
+
+
+def cited_blocks(answer: Answer) -> tuple[str, str]:
+    """Only the cited blocks, under their numbers in the answer's context, and the sentences
+    with the numbers they cite."""
     number = {c.chunk_id: n for n, c in enumerate(answer.context, start=1)}
     cited = sorted({number[c.chunk_id] for s in answer.sentences for c in s.citations
                     if c.chunk_id in number})  # fmt: skip
@@ -117,17 +133,95 @@ def verify_request(answer: Answer, model: str, effort: str) -> dict[str, Any]:
     for i, s in enumerate(answer.sentences, start=1):
         cites = ", ".join(str(number[c.chunk_id]) for c in s.citations if c.chunk_id in number)
         lines.append(f"S{i} (cites: {cites or 'none'}): {s.text}")
+    return blocks, "\n".join(lines)
+
+
+def schema_request(
+    model: str, effort: str, system: str, schema: dict[str, Any], content: str
+) -> dict[str, Any]:
     return {
         "model": model,
-        "max_tokens": VERIFY_MAX_TOKENS,
+        "max_tokens": SECOND_CALL_MAX_TOKENS,
         "thinking": {"type": "adaptive"},
-        "output_config": {
-            "effort": effort,
-            "format": {"type": "json_schema", "schema": VERIFY_SCHEMA},
-        },
-        "system": VERIFY_PROMPT,
-        "messages": [{"role": "user", "content": f"{blocks}\n\nSentences:\n" + "\n".join(lines)}],
+        "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
     }
+
+
+def call_all[R: CallRow](
+    kind: str,
+    answers_path: Path,
+    out: Path,
+    schema: type[R],
+    build: Callable[[Answer, str, str], dict[str, Any]],
+    read: Callable[[str, Answer], dict[str, Any]],
+    workers: int,
+    dry_run: bool,
+) -> Path:
+    """One call per answer with sentences; `read` turns the reply into the row's fields.
+
+    A rerun skips answers that have a row without an error.
+    """
+    config = load_config()
+    settings = config.answering
+    price = config.prices[settings.model]
+    answers = [a for a in read_jsonl(answers_path, Answer).values() if a.sentences]
+    done = {r.question_id for r in read_rows(out, schema).values() if not r.error}
+    todo = [a for a in answers if a.question_id not in done]
+    requests = {a.question_id: build(a, settings.model, settings.effort) for a in todo}
+    if dry_run:
+        chars = sum(len(r["system"]) + len(r["messages"][0]["content"]) for r in requests.values())
+        worst = sum(worst_case_usd(r, price) for r in requests.values())
+        print(
+            f"{len(todo)} of {len(answers)} answers to call, about {chars / 2.5:,.0f} input "
+            f"tokens (${price.usd(round(chars / 2.5), 0):.3f}), worst case ${worst:.2f}"
+        )
+        return out
+    client = connect()
+    budget = Budget(Ledger(config.spend.ledger, config.spend.caps_usd), settings.model, price,
+                    run=f"{kind} {answers_path.stem}")  # fmt: skip
+    lock = threading.Lock()
+
+    def work(answer: Answer) -> None:
+        request = requests[answer.question_id]
+        reserved = worst_case_usd(request, price)
+        budget.reserve(reserved)
+        message, latency_ms = call_model(client, request)
+        usd = budget.settle(reserved, message.usage)
+        reply = "".join(b.text for b in message.content if b.type == "text")
+        row = schema(question_id=answer.question_id, input_tokens=message.usage.input_tokens,
+                     output_tokens=message.usage.output_tokens, usd=usd,
+                     latency_ms=latency_ms)  # fmt: skip
+        try:
+            if message.stop_reason != "end_turn":
+                raise ValueError(f"stop reason {message.stop_reason}")
+            row = row.model_copy(update=read(reply, answer))
+        except (ValueError, KeyError, TypeError) as e:
+            row.error = str(e)
+        with lock, out.open("a") as f:
+            f.write(row.model_dump_json() + "\n")
+
+    with ThreadPoolExecutor(workers) as pool:
+        list(pool.map(work, todo))
+    rows = read_rows(out, schema)
+    errors = sum(bool(r.error) for r in rows.values())
+    print(f"{len(rows)} answers called, {errors} errors, "
+          f"${sum(r.usd for r in rows.values()):.4f}, wrote {out}")  # fmt: skip
+    return out
+
+
+# --- C: verifier ---
+
+
+class Verdicts(CallRow):
+    verdicts: list[str] = []  # one per sentence of the answer, in order
+
+
+def verify_request(answer: Answer, model: str, effort: str) -> dict[str, Any]:
+    blocks, lines = cited_blocks(answer)
+    content = f"{blocks}\n\nSentences:\n{lines}"
+    return schema_request(model, effort, VERIFY_PROMPT, VERIFY_SCHEMA, content)
 
 
 def read_verdicts(reply: str, sentences: int) -> list[str]:
@@ -139,11 +233,7 @@ def read_verdicts(reply: str, sentences: int) -> list[str]:
 
 
 def read_verdict_rows(path: Path) -> dict[str, Verdicts]:
-    """The last row per question, so a retried error replaces the failed one."""
-    if not path.exists():
-        return {}
-    rows = (Verdicts.model_validate_json(line) for line in path.read_text().splitlines() if line)
-    return {r.question_id: r for r in rows}
+    return read_rows(path, Verdicts)
 
 
 def failed_quote_sentences(answer: Answer) -> set[int]:
@@ -161,53 +251,101 @@ def verdicts_path(answers: Path) -> Path:
 
 
 def verify_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
-    config = load_config()
-    settings = config.answering
-    price = config.prices[settings.model]
-    answers = [a for a in read_jsonl(answers_path, Answer).values() if a.sentences]
-    out = verdicts_path(answers_path)
-    done = {v.question_id for v in read_verdict_rows(out).values() if not v.error}
-    todo = [a for a in answers if a.question_id not in done]
-    requests = {a.question_id: verify_request(a, settings.model, settings.effort) for a in todo}
-    if dry_run:
-        chars = sum(len(r["system"]) + len(r["messages"][0]["content"]) for r in requests.values())
-        worst = sum(worst_case_usd(r, price) for r in requests.values())
-        print(
-            f"{len(todo)} of {len(answers)} answers to verify, about {chars / 2.5:,.0f} input "
-            f"tokens (${price.usd(round(chars / 2.5), 0):.3f}), worst case ${worst:.2f}"
-        )
-        return out
-    client = connect()
-    budget = Budget(Ledger(config.spend.ledger, config.spend.caps_usd), settings.model, price,
-                    run=f"verify {answers_path.stem}")  # fmt: skip
-    lock = threading.Lock()
+    def read(reply: str, answer: Answer) -> dict[str, Any]:
+        return {"verdicts": read_verdicts(reply, len(answer.sentences))}
 
-    def work(answer: Answer) -> None:
-        request = requests[answer.question_id]
-        reserved = worst_case_usd(request, price)
-        budget.reserve(reserved)
-        message, _ = call_model(client, request)
-        usd = budget.settle(reserved, message.usage)
-        reply = "".join(b.text for b in message.content if b.type == "text")
-        row = Verdicts(question_id=answer.question_id, verdicts=[],
-                       input_tokens=message.usage.input_tokens,
-                       output_tokens=message.usage.output_tokens, usd=usd)  # fmt: skip
-        try:
-            if message.stop_reason != "end_turn":
-                raise ValueError(f"stop reason {message.stop_reason}")
-            row.verdicts = read_verdicts(reply, len(answer.sentences))
-        except (ValueError, KeyError, TypeError) as e:
-            row.error = str(e)
-        with lock, out.open("a") as f:
-            f.write(row.model_dump_json() + "\n")
+    return call_all("verify", answers_path, verdicts_path(answers_path), Verdicts,
+                    verify_request, read, workers, dry_run)  # fmt: skip
 
-    with ThreadPoolExecutor(workers) as pool:
-        list(pool.map(work, todo))
-    rows = read_verdict_rows(out)
-    errors = sum(bool(v.error) for v in rows.values())
-    print(f"{len(rows)} answers verified, {errors} errors, "
-          f"${sum(v.usd for v in rows.values()):.4f}, wrote {out}")  # fmt: skip
-    return out
+
+# --- D: quotes found after the answer is written ---
+
+ATTACH_PROMPT = """\
+You find the evidence for an answer that is already written. The message holds numbered context
+blocks, then the answer's sentences, each with the blocks it cites. For each sentence and each
+block it cites, copy into `quote` the shortest passage of that block that supports the sentence,
+or the part of the sentence that this block supports.
+
+- Copy word for word, exactly as written in the block: no ellipses, no changed words or
+  punctuation, no passages joined together. For two separate parts, give two quotes.
+- Do not rewrite or judge the sentence. If a cited block supports nothing in the sentence, give
+  no quote for that block.
+- Give no quotes for a sentence that cites no block.
+"""
+
+ATTACH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "quotes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "sentence": {"type": "integer"},
+                    "block": {"type": "integer"},
+                    "quote": {"type": "string"},
+                },
+                "required": ["sentence", "block", "quote"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["quotes"],
+    "additionalProperties": False,
+}
+
+
+class FoundQuote(BaseModel):
+    sentence: int  # 1-based
+    block: int  # the block's number in the answer's context
+    quote: str
+
+
+class Quotes(CallRow):
+    quotes: list[FoundQuote] = []
+
+
+def attach_request(answer: Answer, model: str, effort: str) -> dict[str, Any]:
+    blocks, lines = cited_blocks(answer)
+    content = f"{blocks}\n\nSentences:\n{lines}"
+    return schema_request(model, effort, ATTACH_PROMPT, ATTACH_SCHEMA, content)
+
+
+def read_quotes(reply: str) -> list[FoundQuote]:
+    return [FoundQuote.model_validate(q) for q in json.loads(reply)["quotes"]]
+
+
+def attach_quotes(answer: Answer, quotes: Sequence[FoundQuote]) -> Answer:
+    """The same sentences and cited chunks, now with quotes.
+
+    A cited chunk with several quotes becomes several citations of it. One with no quote gets
+    an empty one, which fails like a wrong quote: the app would show it without a snippet.
+    Quotes of blocks the sentence does not cite are ignored, so citations never change.
+    """
+    number = {c.chunk_id: n for n, c in enumerate(answer.context, start=1)}
+    found: dict[tuple[int, int], list[str]] = {}
+    for q in quotes:
+        found.setdefault((q.sentence, q.block), []).append(q.quote)
+    sentences = []
+    for i, s in enumerate(answer.sentences, start=1):
+        citations = []
+        for c in s.citations:
+            texts = found.get((i, number.get(c.chunk_id, 0)), [""])
+            citations += [Citation(chunk_id=c.chunk_id, quote=t) for t in dict.fromkeys(texts)]
+        sentences.append(s.model_copy(update={"citations": citations}))
+    return answer.model_copy(update={"sentences": sentences})
+
+
+def quotes_path(answers: Path) -> Path:
+    return answers.with_name(f"{answers.stem}.quotes.jsonl")
+
+
+def attach_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
+    def read(reply: str, answer: Answer) -> dict[str, Any]:
+        return {"quotes": read_quotes(reply)}
+
+    return call_all("attach", answers_path, quotes_path(answers_path), Quotes,
+                    attach_request, read, workers, dry_run)  # fmt: skip
 
 
 def drop_unsupported(answer: Answer, verdicts: Sequence[str]) -> Answer:
@@ -268,6 +406,10 @@ def main() -> None:
     verify.add_argument("answers", type=Path)
     verify.add_argument("--workers", type=int, default=6)
     verify.add_argument("--dry-run", action="store_true")
+    attach = commands.add_parser("attach", help="D: find quotes for an answer's citations")
+    attach.add_argument("answers", type=Path)
+    attach.add_argument("--workers", type=int, default=6)
+    attach.add_argument("--dry-run", action="store_true")
     flags = commands.add_parser("flags", help="score the checks against the judge's verdicts")
     flags.add_argument("answers", type=Path)
     flags.add_argument("judged", type=Path)
@@ -289,6 +431,19 @@ def main() -> None:
             return drop_unsupported(answer, row.verdicts)
 
         write_variant(args.answers, "verify-drop", change)
+    elif args.command == "attach":
+        out = attach_all(args.answers, args.workers, args.dry_run)
+        if args.dry_run:
+            return
+        found = read_rows(out, Quotes)
+
+        def attach(answer: Answer) -> Answer:
+            row = found.get(answer.question_id)
+            if row is None or row.error:
+                return answer
+            return attach_quotes(answer, row.quotes)
+
+        write_variant(args.answers, "attach", attach)
     else:
         answers = read_jsonl(args.answers, Answer)
         judged = {

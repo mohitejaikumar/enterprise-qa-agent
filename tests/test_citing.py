@@ -100,3 +100,38 @@ def test_quotes_request_keeps_the_blocks_and_adds_the_schema():
     assert request["messages"] == plain["messages"]
     assert request["output_config"]["format"]["schema"] is answering.QUOTES_SCHEMA
     assert request["output_config"]["effort"] == "low"
+
+
+def test_attach_keeps_the_text_and_gives_each_citation_its_quotes():
+    s1 = Sentence(text="Manual, on Sundays.", citations=[cite("a#0", None), cite("b#0", None)])
+    s2 = Sentence(text="In short:")
+    found = [
+        citing.FoundQuote(sentence=1, block=1, quote="Rollback is manual"),
+        citing.FoundQuote(sentence=1, block=1, quote="said Jake"),
+        citing.FoundQuote(sentence=2, block=2, quote="on Sundays"),  # s2 cites nothing: ignored
+    ]
+    out = citing.attach_quotes(answer(s1, s2), found)
+    assert [s.text for s in out.sentences] == ["Manual, on Sundays.", "In short:"]
+    assert [(c.chunk_id, c.quote) for c in out.sentences[0].citations] == [
+        ("a#0", "Rollback is manual"), ("a#0", "said Jake"), ("b#0", ""),
+    ]  # fmt: skip
+    assert out.sentences[1].citations == []
+    assert citing.failed_quote_sentences(out) == {1}  # b#0 has no quote, so no snippet
+
+
+def test_attach_request_shows_cited_blocks_and_asks_for_quotes():
+    s = Sentence(text="On Sundays.", citations=[cite("b#0", None)])
+    request = citing.attach_request(answer(s), "m", "low")
+    assert request["system"] == citing.ATTACH_PROMPT
+    assert request["output_config"]["format"]["schema"] == citing.ATTACH_SCHEMA
+    content = request["messages"][0]["content"]
+    assert '<block number="2">' in content and "S1 (cites: 2): On Sundays." in content
+    reply = json.dumps({"quotes": [{"sentence": 1, "block": 2, "quote": "on Sundays"}]})
+    assert citing.read_quotes(reply) == [citing.FoundQuote(sentence=1, block=2, quote="on Sundays")]
+
+
+def test_rows_keep_the_last_try_per_question(tmp_path):
+    path = tmp_path / "x.quotes.jsonl"
+    rows = [citing.Quotes(question_id="q", error="boom"), citing.Quotes(question_id="q")]
+    path.write_text("".join(r.model_dump_json() + "\n" for r in rows))
+    assert citing.read_rows(path, citing.Quotes)["q"].error == ""
