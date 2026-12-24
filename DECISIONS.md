@@ -216,6 +216,7 @@ Gates A-G are open until eval numbers exist.
 - **Why:** no spend now, and Phase 3 can be built on the subset, where every needed document exists.
 - **Trade-offs accepted:** Phase 3's choices (context size, citation checks, refusals) are made on optimistic retrieval; with ten times more distractors, more answers will lack their documents, and "I don't know" will be needed more often than the subset shows. The claim "this stack works on 512K documents" cannot be made until the run.
 - **Consequences:** the subset stays the base for Phase 3. Before deployment, a gate decides between the full run (A), the free partial run (B), or deploying the subset with the gap stated. README and RESUME label every number with its corpus.
+- **Resolved (2026-12-25):** the owner chose to deploy the 50K subset with the gap stated, without a full-corpus run. Every reported number is a subset number. The claim that the stack works on 512K documents is not made. The README says so next to the results.
 
 ## D27. Gate F: the plain answer first, then a second call attaches exact quotes (A+D) (2026-12-24)
 - **Question:** How should the answer's citations be enforced, so the user sees the exact source passage for each sentence without the answers getting worse?
