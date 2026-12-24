@@ -1044,3 +1044,57 @@ By question type, chunk precision@5 is furthest below the document view on basic
 - `qst_0004` rank 9, gold document, not relevant: another part of the same Marketplace meeting.
 - `qst_0033` rank 2, other document, relevant: "Cascade's audit policy requires 400 days", a near duplicate that states the same fact.
 - `qst_0050` rank 7, other document, relevant: another document that repeats the opt-in header behaviour.
+
+### E30. Phase 3 test run: the final answer pipeline on the 200 test questions (2026-12-25, `d8bfa5e`)
+
+- **Config:** the full pipeline, unchanged from dev.
+  1. `retrieve run --split test` (D20-D25 stack). Its rankings match E16's batch-embedded rankings: top-10 overlap 0.993, and 187 of 188 have the same first chunk.
+  2. The E17 answer: Haiku 5.5, effort low, 5,000-token context.
+  3. S2, then the candidates route (D29); the other verdicts keep the plain answer.
+  4. D's quotes, attached to the final answer (D27).
+  - Judged with `judge run` (all metrics, gpt-6-luna). The plain answers were also judged with `--metrics refusals`, to isolate D29.
+  - Chunk-level context recall and precision were measured on the same contexts (E29).
+- **Cost:** Anthropic $0.68 (answers $0.23, S2 $0.25, routed answers $0.05, quotes $0.15). OpenAI $0.70. Totals: Anthropic $10.37, OpenAI $11.75.
+- **Latency (one at a time, laptop):**
+
+  | Stage | P50 | P95 | P99 |
+  | --- | ---: | ---: | ---: |
+  | Retrieval | 1.4 s | 3.0 s | 3.7 s |
+  | S2 | 2.7 s | 5.6 s | 6.4 s |
+  | Answer | 2.6 s | 6.9 s | 7.9 s |
+  | Quotes, after the answer | 1.9 s | 13.8 s | – |
+
+  The rerank step takes P50 823 ms and P95 2.3 s.
+- **Takeaway:** dev numbers held on test, except faithfulness.
+  - Correctness is 0.815 (dev 0.800-0.810), up from 0.580 for the Phase 0 baseline on test.
+  - Citation precision is 0.943 under the strict quote rule (dev 0.906; 0.942 without the truncated answers). Citation recall is 0.751 (dev 0.754).
+  - 0 of 8 unanswerable questions got a wrong answer. Chunk-level false refusals: 2 of 192.
+  - **Faithfulness fell to 0.869 (dev 0.910).** It is low on questions the route did not touch too (0.874 on 160 answers), so it comes from the split, not from D29.
+  - **D29 shows no measurable effect on normal test questions.** Wrong full answers 9 → 7 (−3.0 to +1.0 points); correctness 0.830 → 0.815 (−1.5, −4.0 to +0.5).
+    - 31 questions took the candidates route: correct 21 → 18 (gained 1, lost 4), wrong full 3 → 1.
+    - Near matches are rare when the gold document is retrievable, so the test split cannot show the effect D29 was chosen for (hidden evidence). It does show that the cost stays within noise.
+  - **Chunk level on test:** gold documents in context 0.957, but answer facts in the chunks shown only 0.811. Precision@5 is 0.418 by chunk and 0.528 by document. The word check agrees with the judge on 92.0% of chunks, the same as on dev.
+
+| Metric | Phase 0 test (BM25 top 5) | Dev, E17 + D (E21) | **Test, final** |
+| --- | ---: | ---: | ---: |
+| Correctness | 0.580 | 0.810 (D29: 0.800) | **0.815** (0.755-0.865) |
+| Completeness | 0.570 | 0.761 | **0.800** |
+| Faithfulness | 0.889 | 0.910 | **0.869** |
+| Citation precision (strict, quotes) | 0.961 (no quotes) | 0.906 | **0.943** |
+| Citation recall | 0.776 (no quotes) | 0.754 | **0.751** |
+| False refusals, chunk level | – | 3 / 288 | **2 / 192** |
+| Unanswerable answered wrongly | – | 0 / 12 | **0 / 8** |
+
+By question type (correctness), the weak spots are the same as on dev:
+- project_related 0.312 (16);
+- high_level 0.500 (4);
+- completeness 0.625 (8);
+- constrained 0.667 (12).
+Basic is 0.929 (70) and semantic 0.860 (50).
+
+**Failure examples:**
+- `qst_0116` (wrong full answer): asked for the log retention flagged as a risk (90 days), it gave the 7-year archive requirement from the same notes.
+- `qst_0015` (wrong full answer): it gives the right p99 and median, but says tail latency was fine and cost was the worry. That reverses the reported concern.
+- `qst_0184` (wrong full answer): the deep-dive date and time come from another meeting.
+- `qst_0466` (lost on the candidates route): it names Marcus Chen as captain, then says the thread does not establish that he organises practices, so the judge reads the answer as incomplete.
+- `qst_0021` (unsupported sentence): "the 3-business-day figure applies here" assumes the role is a high-risk tool, which the handbook does not establish.

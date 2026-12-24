@@ -4,7 +4,7 @@ Ask a question about a company's internal knowledge and get an answer whose sent
 
 The company is simulated: [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) has 511,962 documents from nine tools (Slack, Gmail, Jira, Confluence and others) and 500 questions with reference answers.
 
-**Status:** Phase 2 of 4 done. The baseline, the evaluation harness, ingestion (parsing, chunking, embeddings, vector store) and the retrieval stack (hybrid search, metadata, a reranker) are built and measured on a 50K-document subset. Enforced citations come next, then the web app, latency tests and the full-corpus run; see `PLAN.md`.
+**Status:** Phase 3 of 4 done. The evaluation harness, ingestion, the retrieval stack (hybrid search, metadata, a reranker) and answers with enforced citations are built and measured on a 50K-document subset. The web app, latency tests and the full-corpus run come next; see `PLAN.md`.
 
 ## How it works today
 
@@ -80,12 +80,53 @@ flowchart LR
 
 On test, the final stack beats BM25 by 12 points of recall@10 (+7.5 to +17.0) and 22 points of MRR. The reranker gives most of it, chiefly on reworded questions (semantic recall@10 0.70 to 0.92), and takes 95% of the search time. Latency excludes the ~350 ms question embedding; the test answer-word column of the last row counts the extra fields in the reference text (E16). Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). Choices and what lost: `DECISIONS.md` D19-D26, `EVALS.md` E7-E16. These are subset numbers; the full corpus is run before deployment (D26).
 
+### Phase 3: answers with enforced citations
+
+```mermaid
+flowchart LR
+    Q[Question] --> S[Phase 2 search<br/>best chunks up to 5,000 tokens]
+    S --> C{S2: can these blocks<br/>answer it? Haiku 5.5}
+    C -->|several different things fit| L[Answer lists the candidates<br/>with their citations]
+    C -->|otherwise| A[Plain answer, a citation<br/>per sentence, or 'not in context']
+    L --> D[Second call: a word-for-word<br/>quote per citation]
+    A --> D
+    D --> U[Answer + clickable snippets]
+```
+
+| Answers (judged by gpt-6-luna) | Phase 0, test | Dev | **Test** |
+| --- | ---: | ---: | ---: |
+| Correctness | 0.580 | 0.800 | **0.815** (0.755-0.865) |
+| Completeness | 0.570 | 0.761 | **0.800** |
+| Faithfulness | 0.889 | 0.910 | **0.869** |
+| Citation precision (a quote must be word for word) | 0.961 | 0.906 | **0.943** |
+| Citation recall | 0.776 | 0.754 | **0.751** |
+| False refusals (the answer was in the chunks shown) | – | 3 / 288 | **2 / 192** |
+| Unanswerable questions answered wrongly | – | 0 / 12 | **0 / 8** |
+
+| Context shown to the model, test | By document | **By chunk** |
+| --- | ---: | ---: |
+| Recall (gold document / every answer fact shown) | 0.957 | **0.811** |
+| Precision@5 | 0.528 | **0.418** |
+
+| Latency, test, one question at a time | P50 | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| Search (embed, BM25, k-NN, rerank) | 1.4 s | 3.0 s | 3.7 s |
+| Sufficiency check S2 (before the answer) | 2.7 s | 5.6 s | 6.4 s |
+| Answer | 2.6 s | 6.9 s | 7.9 s |
+| Quotes (after the answer is shown) | 1.9 s | 13.8 s | – |
+
+**Hard case: the right document is missing.** We hid the gold documents of all 282 answerable dev questions. The plain answer then gave a confident wrong answer about a look-alike customer or incident 9-14% of the time. Two checks (a verifier after the answer, and a sufficiency judge before it) cut that by only 15% and doubled false refusals. Routing on the pre-answer check's "several things fit" verdict, so the answer lists the candidates instead of picking one, halved it to 4.6-7.8%. False refusals stayed the same and correctness moved −1 point (E26-E28, D29). On normal test questions, where look-alikes are rare, the route had no measurable effect either way (E30).
+
+Prompt-only citations were already 97.7% precise on dev. A second call that finds the exact quote after the answer keeps the answer text unchanged and gives the app snippets for 90% of cited sentences (D27). Faithfulness fell 4 points on test, on questions the route did not touch too. Choices and what lost: `DECISIONS.md` D27-D29, `EVALS.md` E17-E30.
+
 ## What we learned so far
 
 - **Search is the bottleneck.** With every needed document in the top 5, 97% of answers are right. With none, 2%. A bigger answering model would not help much.
 - **An answer can be cited, faithful and wrong.** If search returns the wrong document, the answer can quote it perfectly. Citation metrics only mean something next to correctness.
 - **Keyword and meaning search miss different questions.** Fusing them adds 5-6 points of recall@10 on dev and test, mostly on questions that reword the document (0.54 to 0.74 on test). Fusing with a weak embedding model made things worse.
 - **Approximate search can drop the best chunk, not only near-ties.** At ef_search 200, HNSW missed 4 gold chunks that exact search ranked first; ef_search 400 brought top-10 overlap with exact search to 99.5% for under 1 ms more.
+- **"The gold document was in the context" is not "the answer was".** By document, the context held the gold 95.7% of the time on test; by chunk, every answer fact only 81.1%. Half the "false refusals with the evidence present" never saw the chunk with the answer.
+- **A check can only move along the trade-off; a route can change it.** Two checks traded hallucinations for false refusals almost one for one. Acting on the conflict the check already saw (list the candidates) halved wrong answers on hidden evidence without new refusals.
 - **98% agreement with a human hid a weak judge.** Nearly all labelled citations were right, so agreement could not show that the judge missed 37% of the wrong ones. Errors we planted on purpose did. After a prompt fix it caught 47 of 50 fresh ones.
 
 More in `LEARNINGS.md`.

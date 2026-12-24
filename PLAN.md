@@ -1,7 +1,7 @@
 # Plan
 
 **Current phase:** 3, answers with enforced citations
-**Next gate:** G, latency budget (Phase 4). Gate F done: A+D (D27), plus S2 + candidates (D29). Phase 3 test run first
+**Next gate:** G, latency budget (Phase 4). Gate F done: A+D (D27), plus S2 + candidates (D29). Phase 3 test run done (E30); interview questions left
 **Phase 3 baseline:** E17 (correctness 0.810, faithfulness 0.910, citation precision 0.977, citation recall 0.812). With D's quotes: 90.2% of cited sentences fully quoted (E21).
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
@@ -42,7 +42,8 @@
 - [x] **Gate F:** citation enforcement. Plain answer first, then quotes from a second call (A+D, D27)
 - [x] Near matches: S2 checks the context before the answer, and lists candidates when several things fit. Hidden-evidence wrong answers fall by 45-50%, false refusals unchanged, correctness −1.0 (E26-E28, D29)
 - [x] Chunk-level metrics: false refusals from context recall, and context precision from a chunk judge. 77.6% of answer facts shown against 93.4% of gold documents (E29)
-- [ ] Test run: A+D + S2 + candidates on the 200 test questions, five interview questions, README, RESUME
+- [x] Test run: A+D + S2 + candidates on the 200 test questions: correctness 0.815, citation precision 0.943, faithfulness 0.869 (E30). README, RESUME
+- [ ] Five interview questions (`docs/interview-phase-3.md`)
 - [x] Answer regression suite: 212 dev questions pass^5, bar 0.931 (E25, `answer_suite`). Spec was: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money
 
 ## Phase 4: Deploy and measure latency

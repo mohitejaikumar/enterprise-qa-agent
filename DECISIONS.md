@@ -285,6 +285,7 @@ Gates A-G are open until eval numbers exist.
   - Gate G must price S2's latency. One option: start the plain answer and S2 together, and switch to the candidates answer only when S2 says candidates (16% of normal dev questions), so the others pay nothing.
   - The partial route (sibling chunks) is kept as code for later, because E29 shows 30% of gold-document chunks shown are irrelevant and 22% of answer facts are missing.
   - D28's limit is narrowed, not removed: 4.6-7.8% wrong full answers on hidden evidence, down from 9.2-14.2%.
+  - Test run (E30): no measurable effect on normal test questions (wrong full 9 → 7, correctness −1.5, both intervals across 0). The cost stays within noise; the benefit was measured only on dev hidden evidence.
 
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
