@@ -658,3 +658,58 @@ Minus E17, paired 95% intervals:
 - `qst_0143` (basic, false refusal): the marker, with every gold document in the context, as in E17.
 - `qst_0010` and `qst_0038` (basic, bad citation): one quote each that is not word for word in its chunk, so B2-drop removes that citation.
 
+
+### E20. Gate F: why B2 falls short, leave to infer (B3) and medium effort (2026-12-24, `answering --style quotes-infer`, `--style quotes-full --effort medium`)
+
+- **Question:** is B2's loss a reasoning budget problem, or does the quote rule stop the model from stating conclusions?
+- **Free analysis of B2 first:**
+  - B2 is not short of thinking. Median output was 950 tokens (E17: 470), and 1,265 on the 21 questions it lost.
+  - It can cite several blocks: 35% of B2 sentences have 2 or more citations (E17: 14%).
+  - It drops or hedges conclusions that no single passage states, such as a cause in one block and its effect in another. On those 21 questions E17 had 96 correct facts, and B2 lost 25 of them. Examples: `qst_0152` ("root cause unconfirmed"), `qst_0020`, `qst_0133` (thresholds called "examples").
+- **Config:**
+  - **B3:** B2 plus one rule. A sentence may state a conclusion that follows directly from several quoted passages together. Quote every passage it rests on. Do not hedge a supported conclusion, and do not draw one that needs facts the blocks do not give.
+  - **B2-medium:** B2 unchanged, at `effort` medium.
+  - Both use `max_tokens` 8,000. `-drop` removes failed quotes as in E18. Dev, gpt-6-luna live.
+  - The rule from E19 still holds: a quote style is chosen only if its correctness is within 2 points of E17.
+- **Answers:**
+  - B3: 300 of 300; 2 hit `max_tokens` and passed on retry.
+  - B2-medium: 297 of 300; 3 hit `max_tokens` again on retry. They count as incorrect in the paired rows (the user gets no answer).
+- **Cost:** answers $0.46 (B3) and $0.54 (B2-medium) (Anthropic); judging about $1.01 for the four rows (OpenAI, total now $9.64).
+- **Latency:** answer P50/P95 for B3 4.2/13.1 s and B2-medium 5.5/18.7 s (E17: 2.7/7.5 with this script's percentile; 7.2 s as logged).
+- **Takeaway:** both halve B2's gap, to −2.0 correctness, exactly on the line set before the run. Neither recovers completeness (−2.4 to −3.1, intervals below zero).
+  - B3 fixes 13 of B2's 21 losses, but its faithfulness falls back to E17's 0.910: the leave to infer also lets through links the documents do not make.
+  - B2-medium keeps the best faithfulness (0.943), but answer P95 is 18.7 s and 1% of answers run out of tokens.
+  - Five quote variants have now been tried on the same 300 dev questions, so the best of them is an optimistic estimate.
+
+| Run | Correctness | Completeness | Faithfulness | Citation precision | Citation recall | Words | Answer P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E17, prompt only | **0.810** | **0.761** | 0.910 | 0.977 | 0.812 | 132 | 7.2 s |
+| B2 (E19) | 0.770 | 0.731 | 0.935 | 0.982 | 0.934 | 94 | 13.4 s |
+| B3, leave to infer | 0.790 | 0.730 | 0.910 | 0.981 | 0.926 | 93 | 13.1 s |
+| B3-drop | 0.780 | 0.729 | 0.914 | 0.990 | 0.932 | 92 | 13.1 s |
+| B2-medium | 0.790 | 0.737 | **0.943** | 0.980 | 0.931 | 97 | 18.7 s |
+| B2-medium-drop | 0.787 | 0.737 | 0.939 | **0.994** | **0.942** | 96 | 18.7 s |
+
+B2-medium rows are over 297 answers; correctness and completeness in the table count the 3 missing answers as 0.
+
+**Paired, minus E17 (missing answers count as wrong):**
+
+| Run | Correctness | Completeness | Correct → incorrect | Incorrect → correct |
+| --- | --- | --- | ---: | ---: |
+| B3 | −0.020 (−0.050 to +0.010) | −0.031 (−0.052 to −0.010) | 13 | 7 |
+| B3-drop | −0.030 (−0.060 to +0.000) | −0.032 (−0.052 to −0.011) | 15 | 6 |
+| B2-medium | −0.020 (−0.053 to +0.010) | −0.024 (−0.045 to −0.002) | 15 | 9 |
+| B2-medium-drop | −0.023 (−0.057 to +0.010) | −0.024 (−0.046 to −0.002) | 16 | 9 |
+
+**Other details:**
+- Of B2's 21 losses, B3 fixes 13 and B2-medium fixes 9.
+- B3 sentences judged unsupported: 101 of 1,153 (B2: 76 of 1,193).
+- Refusals with gold in context: E17 6, B3 6, B2-medium 4. No unanswerable question was answered wrongly in any run.
+- Correctness by type: project_related B3 0.333, B2-medium 0.375 (E17 0.417); basic B3 0.943, B2-medium 0.914.
+
+**Failure examples:**
+- `qst_0152` (basic): B3 now names the flapping Gi1/0/24 uplink after the config push as the cause (correct). B2-medium still stops short of the cause.
+- `qst_0020` (basic, incorrect in both): still says an omitted `max_tokens` is unspecified. The rule did not reach a conclusion drawn from wording ("treated as unset").
+- `qst_0121` (B3, unsupported claim): ties a Nov 24 delivery date to the Temporis plan, though the documents state it for a different plan. This is the over-inference the new rule allows.
+- `qst_0014` (B3, unsupported claim): "Priya Raman said the rollback was manual"; in the source, Jake said it.
+- `qst_0239` (B3, new loss vs E17, semantic): omits the SAML SSO documentation and KMS notes that E17 listed. The answer is still short.
