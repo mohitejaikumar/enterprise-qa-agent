@@ -392,3 +392,11 @@ def test_match_request_adds_the_near_match_rule_to_the_plain_prompt():
     match = answering.STYLES["markers-match"].build("q", [chunk], settings)
     assert match["system"] == answering.SYSTEM_PROMPT + answering.MATCH_RULES
     assert match["messages"] == plain["messages"]
+
+
+def test_strict_match_request_sends_near_matches_to_the_marker():
+    chunk = ContextChunk(chunk_id="c", doc_id="d", title="t", text="x")
+    settings = Answering(model="m", effort="low", top_k=5, max_output_tokens=100)
+    strict = answering.STYLES["markers-strict"].build("q", [chunk], settings)
+    assert strict["system"] == answering.SYSTEM_PROMPT + answering.STRICT_MATCH_RULES
+    assert "closest match" not in strict["system"] and NO_ANSWER in answering.STRICT_MATCH_RULES

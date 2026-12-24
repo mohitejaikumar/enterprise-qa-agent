@@ -76,6 +76,24 @@ def build_match_request(
     return request
 
 
+STRICT_MATCH_RULES = f"""\
+- First check that the blocks are about the exact thing the question names: the same company,
+  customer, person, incident, ticket, product, version or date. A block about a similar but
+  different one does not answer the question.
+- If the blocks hold only such near matches, the answer is not in the blocks: reply with exactly
+  {NO_ANSWER} and nothing else. Do not describe the near matches.
+"""
+
+
+def build_strict_match_request(
+    question: str, chunks: Sequence[ContextChunk], settings: Answering
+) -> dict[str, Any]:
+    """The near-match check without leave to name the closest match (E24)."""
+    request = build_request(question, chunks, settings)
+    request["system"] = SYSTEM_PROMPT + STRICT_MATCH_RULES
+    return request
+
+
 MAX_PROMPT_TOKENS = 100_000  # the configured price holds only up to here
 OVERHEAD_TOKENS = 1_000  # allowance for tokens the API adds around our text
 CHARS_PER_TOKEN = 2.5  # Anthropic's rough figure for this tokenizer, used for estimates only
@@ -466,6 +484,7 @@ def answer_question(
 STYLES = {
     "markers": Style("markers", build_request, parse_reply),
     "markers-match": Style("markers-match", build_match_request, parse_reply),
+    "markers-strict": Style("markers-strict", build_strict_match_request, parse_reply),
     "quotes": Style("quotes", build_quotes_request, parse_quotes_reply),
     "quotes-full": Style("quotes-full", build_quotes_full_request, parse_quotes_reply),
     "quotes-infer": Style("quotes-infer", build_quotes_infer_request, parse_quotes_reply),
