@@ -946,3 +946,19 @@ Verdicts: hidden contexts 152 insufficient, 73 partial, 41 conflicting, 16 suffi
 - `qst_0017`, `qst_0038`, `qst_0170`, `qst_0185`, `qst_0281`, `qst_0456` (normal, correct in E17): S judged the context insufficient and the right answer was withdrawn.
 - 7 of r1's 26 wrong full answers had contexts S judged *sufficient*. The near duplicate looked like a complete answer even to a reader told to watch for a different company, incident or time.
 - 70 of 300 normal contexts were judged conflicting. The benchmark plants near duplicates widely, so "show both sources" for every conflict would change a quarter of answers. It was not tried.
+
+**E27 follow-up: why S missed (free analysis, by reading its notes).**
+
+*E17's 9 false refusals: S said "insufficient" or "partial", and was mostly right about the shown blocks.*
+
+| Cause | Questions | What happened |
+| --- | --- | --- |
+| The answer's chunk was not shown | `qst_0143`, `qst_0195`, `qst_0255` | The gold *document* was in the context, but the chunk holding the answer (MTU 1500 canary, $31.6, Oct 12) was a sibling chunk outside the 5,000-token budget. The judge's "every gold document in the context" is counted per document, so it calls these false refusals. |
+| The gold document was not retrieved | `qst_0213`, `qst_0298` | Correct refusals given the context. |
+| Metadata not shown | `qst_0450` | It asks for a count of "Fireflies transcripts", but blocks show title and text only, not the source. |
+| A real conflict that needs dates | `qst_0430` | The 2026 FAQ supersedes older pages, but blocks carry no dates. |
+| Paraphrase read as a different thing | `qst_0185`, `qst_0300` | "medium length" against "mid-thread", "about eight accelerators" against the 40/40/20 plan. Both S and the answer treated wording as identity. |
+
+*Hidden wrong full answers that S let through, r1: 9 conflicting, 7 sufficient.*
+- **Conflicting (`qst_0043`, `qst_0006`, `qst_0050`, `qst_0090`, `qst_0287`, `qst_0399`):** S saw several candidate documents with different answers, and said so. The answer then picked one ("The clearest match is …", "The best match is Kairo …"). S's rule kept conflicting answers, so the signal was there and unused.
+- **Sufficient (`qst_0085`, `qst_0337`, `qst_0066`, `qst_0176`):** S itself chose a "best match" that only resembles the question's thing. Examples: "lightweight interaction tiering model" against the "Interaction Thermostat"; "resilient streaming schema proposal" against "Incremental Schema Checkpointing". The prompt asks whether blocks answer the question, not whether a block *is* the thing named. `qst_0176` remains indistinguishable.
