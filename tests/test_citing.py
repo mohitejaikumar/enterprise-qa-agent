@@ -154,3 +154,20 @@ def test_conditions_request_shows_question_answer_and_cited_blocks():
     assert content.startswith("Question: When is the window?")
     assert "On Sundays." in content and '<block number="2">' in content
     assert request["output_config"]["format"]["schema"] == citing.CONDITIONS_SCHEMA
+
+
+def test_only_insufficient_context_declines():
+    s = Sentence(text="On Sundays.", citations=[cite("b#0", None)])
+    for verdict in ("sufficient", "partial", "conflicting"):
+        row = citing.Sufficiency(question_id="q", verdict=verdict)
+        assert citing.decline_when_insufficient(answer(s), row) == answer(s)
+    row = citing.Sufficiency(question_id="q", verdict="insufficient", note="another tenant")
+    out = citing.decline_when_insufficient(answer(s), row)
+    assert out.abstained and out.sentences == [] and "another tenant" in out.raw
+
+
+def test_sufficiency_request_shows_every_block_and_no_answer():
+    s = Sentence(text="On Sundays.", citations=[cite("b#0", None)])
+    content = citing.sufficiency_request(answer(s), "When?", "m", "low")["messages"][0]["content"]
+    assert '<block number="1">' in content and '<block number="2">' in content
+    assert "On Sundays." not in content and content.endswith("Question: When?")

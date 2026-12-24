@@ -4,6 +4,7 @@
     uv run python -m enterprise_qa.citing verify ANSWERS.jsonl [--dry-run] # C: LLM verifier
     uv run python -m enterprise_qa.citing attach ANSWERS.jsonl [--dry-run] # D: quotes afterwards
     uv run python -m enterprise_qa.citing conditions ANSWERS.jsonl [--dry-run] # V: near matches
+    uv run python -m enterprise_qa.citing sufficiency ANSWERS.jsonl [--dry-run] # S: enough context?
     uv run python -m enterprise_qa.citing flags ANSWERS.jsonl JUDGED.jsonl [--verdicts FILE]
 
 B. The answer cites with word-for-word quotes (`answering --style quotes`). The check is a
@@ -21,6 +22,8 @@ D. The answer is written as before, with block numbers (`--style markers`). A se
 V. A second call lists the conditions the question sets (who, what, where, when) and checks each
    against the blocks the answer cites. If one is contradicted, the answer was built from a near
    match and becomes an abstention (E26).
+S. Before reading the answer, a second call judges whether all the blocks the answer was written
+   from are sufficient, partial, insufficient or conflicting. Only "insufficient" declines (E27).
 
 Each command writes a new answers file next to its input, with a suffix, so the judge scores it
 like any other run. `flags` scores the checks as detectors of the judge's verdicts on the
@@ -169,15 +172,18 @@ def call_all[R: CallRow](
     read: Callable[[str, Answer], dict[str, Any]],
     workers: int,
     dry_run: bool,
+    abstentions: bool = False,
 ) -> Path:
-    """One call per answer with sentences; `read` turns the reply into the row's fields.
+    """One call per answer with sentences (and abstentions, if asked); `read` turns the reply
+    into the row's fields.
 
     A rerun skips answers that have a row without an error.
     """
     config = load_config()
     settings = config.answering
     price = config.prices[settings.model]
-    answers = [a for a in read_jsonl(answers_path, Answer).values() if a.sentences]
+    answers = [a for a in read_jsonl(answers_path, Answer).values()
+               if a.sentences or (abstentions and a.context)]  # fmt: skip
     done = {r.question_id for r in read_rows(out, schema).values() if not r.error}
     todo = [a for a in answers if a.question_id not in done]
     requests = {a.question_id: build(a, settings.model, settings.effort) for a in todo}
@@ -449,6 +455,79 @@ def conditions_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
                     build, read, workers, dry_run)  # fmt: skip
 
 
+# --- S: is the context enough to answer, judged before the answer is read? ---
+
+SUFFICIENCY_PROMPT = """\
+You decide whether numbered context blocks hold enough to answer a question. You do not see any
+answer. Read the question and every block, then give one verdict:
+
+- sufficient: the blocks state everything needed to answer the question fully.
+- partial: they answer part of the question; something it asks for is missing.
+- insufficient: they do not answer it. This includes blocks about a similar but different thing
+  than the question describes: another company, customer, incident, product, version, place or
+  time.
+- conflicting: the blocks give different answers to the question.
+
+Put what is missing, or what conflicts, in `note`. Use only the blocks.
+"""
+
+SUFFICIENCY_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "verdict": {
+            "type": "string",
+            "enum": ["sufficient", "partial", "insufficient", "conflicting"],
+        },
+        "note": {"type": "string"},
+    },
+    "required": ["verdict", "note"],
+    "additionalProperties": False,
+}
+
+
+class Sufficiency(CallRow):
+    verdict: str = ""
+    note: str = ""
+
+
+def sufficiency_request(answer: Answer, question: str, model: str, effort: str) -> dict[str, Any]:
+    """The question and all the blocks the answer was written from, numbered as it saw them."""
+    blocks = "\n\n".join(
+        f'<block number="{n}">\nTitle: {c.title}\n\n{c.text}\n</block>'
+        for n, c in enumerate(answer.context, start=1)
+    )
+    content = f"{blocks}\n\nQuestion: {question}"
+    return schema_request(model, effort, SUFFICIENCY_PROMPT, SUFFICIENCY_SCHEMA, content)
+
+
+def decline_when_insufficient(answer: Answer, row: Sufficiency) -> Answer:
+    """Only "insufficient" declines. Partial and conflicting answers stay, so this is no veto
+    on answers that already say what is missing."""
+    if row.verdict != "insufficient" or answer.abstained:
+        return answer
+    return answer.model_copy(update={"sentences": [], "abstained": True,
+                                     "raw": f"insufficient context. {row.note}"})  # fmt: skip
+
+
+def sufficiency_path(answers: Path) -> Path:
+    return answers.with_name(f"{answers.stem}.sufficiency.jsonl")
+
+
+def sufficiency_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
+    questions = {q.question_id: q.question for q in load_questions()}
+
+    def build(answer: Answer, model: str, effort: str) -> dict[str, Any]:
+        return sufficiency_request(answer, questions[answer.question_id], model, effort)
+
+    def read(reply: str, answer: Answer) -> dict[str, Any]:
+        return Sufficiency.model_validate_json(
+            json.dumps({"question_id": answer.question_id, **json.loads(reply)})
+        ).model_dump(include={"verdict", "note"})
+
+    return call_all("sufficiency", answers_path, sufficiency_path(answers_path), Sufficiency,
+                    build, read, workers, dry_run, abstentions=True)  # fmt: skip
+
+
 def drop_unsupported(answer: Answer, verdicts: Sequence[str]) -> Answer:
     kept = [s for s, v in zip(answer.sentences, verdicts, strict=True) if v != "unsupported"]
     return answer.model_copy(update={"sentences": kept, "abstained": answer.abstained or not kept})
@@ -515,6 +594,10 @@ def main() -> None:
     cond.add_argument("answers", type=Path)
     cond.add_argument("--workers", type=int, default=6)
     cond.add_argument("--dry-run", action="store_true")
+    suff = commands.add_parser("sufficiency", help="S: decline when the context is insufficient")
+    suff.add_argument("answers", type=Path)
+    suff.add_argument("--workers", type=int, default=6)
+    suff.add_argument("--dry-run", action="store_true")
     flags = commands.add_parser("flags", help="score the checks against the judge's verdicts")
     flags.add_argument("answers", type=Path)
     flags.add_argument("judged", type=Path)
@@ -549,6 +632,19 @@ def main() -> None:
             return decline_on_contradiction(answer, row.conditions)
 
         write_variant(args.answers, "conditions", check)
+    elif args.command == "sufficiency":
+        out = sufficiency_all(args.answers, args.workers, args.dry_run)
+        if args.dry_run:
+            return
+        verdicts = read_rows(out, Sufficiency)
+
+        def gate(answer: Answer) -> Answer:
+            row = verdicts.get(answer.question_id)
+            if row is None or row.error:
+                return answer
+            return decline_when_insufficient(answer, row)
+
+        write_variant(args.answers, "sufficiency", gate)
     elif args.command == "attach":
         out = attach_all(args.answers, args.workers, args.dry_run)
         if args.dry_run:
