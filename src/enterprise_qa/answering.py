@@ -19,8 +19,9 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -194,6 +195,103 @@ def _mask_code(text: str) -> str:
     return CODE_SPAN.sub(lambda m: "X" * len(m[0]), text)
 
 
+# --- Quoted citations (Gate F, option B) ---
+
+QUOTES_PROMPT = f"""\
+You answer questions about a company, using only the numbered context blocks in the message.
+
+- Use only facts stated in the blocks. Do not use outside knowledge and do not guess.
+- Reply in the given JSON format. Put the answer's sentences in `sentences`, in order, as plain
+  sentences without headings, tables or citation markers.
+- For each sentence, list every block it rests on. For each block, copy into `quote` the shortest
+  passage of that block that supports the sentence, word for word, exactly as written in the
+  block: no ellipses, no changed words, no passages joined together. Use one citation per passage.
+- Every sentence that states a fact needs at least one citation.
+- If the blocks answer only part of the question, answer that part and say what is missing.
+- If the blocks do not contain the answer, set `status` to "{NO_ANSWER}" and leave `sentences`
+  empty.
+"""
+
+QUOTES_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "status": {"type": "string", "enum": ["answered", NO_ANSWER]},
+        "sentences": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "citations": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "block": {"type": "integer"},
+                                "quote": {"type": "string"},
+                            },
+                            "required": ["block", "quote"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "required": ["text", "citations"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["status", "sentences"],
+    "additionalProperties": False,
+}
+
+
+def build_quotes_request(
+    question: str, chunks: Sequence[ContextChunk], settings: Answering
+) -> dict[str, Any]:
+    """The Phase 0 request in the JSON format: same blocks, same rules, quoted citations."""
+    request = build_request(question, chunks, settings)
+    request["system"] = QUOTES_PROMPT
+    request["output_config"] = {
+        "effort": settings.effort,
+        "format": {"type": "json_schema", "schema": QUOTES_SCHEMA},
+    }
+    return request
+
+
+def parse_quotes_reply(reply: str, chunks: Sequence[ContextChunk]) -> tuple[list[Sentence], bool]:
+    """Sentences with their quoted citations. Raises ValueError on a reply that is not JSON."""
+    try:
+        data = json.loads(reply)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"not JSON: {e}") from e
+    sentences = []
+    for item in data["sentences"]:
+        text = MARKERS.sub("", item["text"]).strip()
+        citations = [
+            Citation(
+                chunk_id=(
+                    chunks[c["block"] - 1].chunk_id
+                    if 1 <= c["block"] <= len(chunks)
+                    else f"{UNKNOWN_BLOCK}{c['block']}"
+                ),
+                quote=c["quote"],
+            )
+            for c in item["citations"]
+        ]
+        if text:
+            sentences.append(Sentence(text=text, citations=citations))
+    return sentences, data["status"] == NO_ANSWER
+
+
+@dataclass(frozen=True)
+class Style:
+    """How the model is asked to cite, and how its reply is read."""
+
+    name: str
+    build: Callable[[str, Sequence[ContextChunk], Answering], dict[str, Any]]
+    parse: Callable[[str, Sequence[ContextChunk]], tuple[list[Sentence], bool]]
+
+
 def _cited_numbers(markers: str) -> list[int]:
     numbers: list[int] = []
     for part in re.split(r"[,;\]]", markers):
@@ -266,10 +364,12 @@ def answer_question(
     chunks: list[ContextChunk],
     settings: Answering,
     budget: Budget,
+    style: Style | None = None,
 ) -> Answer | Failure:
     """Make at most one billed call. Raises SpendCapExceeded before a call that could pass it."""
+    style = style or MARKER_STYLE
     id_ = question.question_id
-    request = build_request(question.question, chunks, settings)
+    request = style.build(question.question, chunks, settings)
     if (bound := max_input_tokens(request)) > MAX_PROMPT_TOKENS:
         return Failure(question_id=id_, reason="prompt_too_large", detail=f"up to {bound} tokens")
 
@@ -292,13 +392,23 @@ def answer_question(
         return Failure(
             question_id=id_, reason=str(message.stop_reason), detail=category or reply, **spent
         )
-    sentences, abstained = parse_reply(reply, chunks)
+    try:
+        sentences, abstained = style.parse(reply, chunks)
+    except (ValueError, KeyError, TypeError) as e:
+        return Failure(question_id=id_, reason="unreadable_reply", detail=str(e), **spent)
     if not sentences and not abstained:
         return Failure(question_id=id_, reason="empty_reply", detail=reply, **spent)
     return Answer(
         question_id=id_, sentences=sentences, abstained=abstained, context=chunks,
         model=settings.model, latency_ms=latency_ms, raw=reply, **spent,
     )  # fmt: skip
+
+
+STYLES = {
+    "markers": Style("markers", build_request, parse_reply),
+    "quotes": Style("quotes", build_quotes_request, parse_quotes_reply),
+}
+MARKER_STYLE = STYLES["markers"]
 
 
 # --- Run ---
@@ -346,15 +456,20 @@ def chunk_output_path(
     contexts: Mapping[str, Sequence[ContextChunk]],
     settings: Answering,
     budget: int,
+    style: Style | None = None,
 ) -> Path:
     """Like output_path, keyed by the exact chunks shown instead of the top k documents."""
+    style = style or MARKER_STYLE
     sample = ContextChunk(chunk_id="c", doc_id="d", title="title", text="text")
     parts = [
-        build_request("question", [sample, sample], settings),
+        style.build("question", [sample, sample], settings),
         sorted((id_, [(c.chunk_id, len(c.text)) for c in ctx]) for id_, ctx in contexts.items()),
     ]
     key = hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:10]
-    return directory / (f"{name}-{split}-{settings.model}-{settings.effort}-b{budget}-{key}.jsonl")
+    tag = "" if style is MARKER_STYLE else f"-{style.name}"
+    return directory / (
+        f"{name}-{split}-{settings.model}-{settings.effort}-b{budget}{tag}-{key}.jsonl"
+    )
 
 
 def output_path(
@@ -393,6 +508,7 @@ def answer_all(
     budget: Budget,
     path: Path,
     workers: int,
+    style: Style | None = None,
 ) -> None:
     """Answer the questions missing from path, saving each result as soon as it arrives."""
     done = read_jsonl(path, Answer)
@@ -410,7 +526,7 @@ def answer_all(
             return
         try:
             result = answer_question(
-                client, question, contexts[question.question_id], settings, budget
+                client, question, contexts[question.question_id], settings, budget, style
             )
         except BaseException:
             stopped.set()
@@ -436,10 +552,12 @@ def format_plan(
     settings: Answering,
     price: Price,
     path: Path,
+    style: Style | None = None,
 ) -> str:
+    style = style or MARKER_STYLE
     done = read_jsonl(path, Answer)
     requests = [
-        build_request(q.question, contexts[q.question_id], settings)
+        style.build(q.question, contexts[q.question_id], settings)
         for q in questions
         if q.question_id not in done
     ]
@@ -516,6 +634,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     some.add_argument("--ids", type=Path, metavar="FILE", help="question ids, one per line")
     parser.add_argument("--chunks", choices=sorted(STRATEGIES), help="the run ranks these chunks")
     parser.add_argument("--budget", type=int, help="context tokens, with --chunks (config default)")
+    parser.add_argument(
+        "--style", choices=sorted(STYLES), default="markers", help="how to cite (with --chunks)"
+    )
     parser.add_argument("--workers", type=int, default=4, help="calls in flight at once")
     parser.add_argument("--dry-run", action="store_true", help="show size and cost, call nothing")
     args = parser.parse_args(argv)
@@ -533,7 +654,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         budget = args.budget or settings.context_tokens
         contexts = chunk_contexts(wanted, chunks, budget)
         path = chunk_output_path(
-            config.paths.cache / "answers", name, args.split, contexts, settings, budget
+            config.paths.cache / "answers",
+            name,
+            args.split,
+            contexts,
+            settings,
+            budget,
+            STYLES[args.style],
         )
     else:
         run = load_run(args.retrieval)
@@ -545,14 +672,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
 
     if args.dry_run:
-        print(format_plan(questions, contexts, settings, price, path))
+        print(format_plan(questions, contexts, settings, price, path, STYLES[args.style]))
         return
 
     client = connect()
     ledger = Ledger(config.spend.ledger, config.spend.caps_usd)
     budget = Budget(ledger, settings.model, price, run=path.stem)
     try:
-        answer_all(client, questions, contexts, settings, budget, path, args.workers)
+        answer_all(
+            client, questions, contexts, settings, budget, path, args.workers,
+            STYLES[args.style],
+        )  # fmt: skip
     except SpendCapExceeded as e:
         print(format_summary(questions, path))
         raise SystemExit(f"stopped: {e}") from e
