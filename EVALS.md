@@ -620,3 +620,41 @@ Minus E17, paired 95% intervals:
 - `qst_0004` (basic, bad citation): one quote is not word for word in its chunk.
 - `qst_0038` (basic, false refusal): it declined, though every gold document was in the context.
 
+### E19. Gate F: quotes with a completeness rule (B2) (2026-12-24, `answering --style quotes-full`)
+
+- **Config:**
+  - Same as E18's B, plus two prompt lines: quoting must not make the answer shorter, so give every detail asked for from every block that holds part of it; and a sentence that combines blocks cites each one.
+  - `max_tokens` 8,000. B2-drop removes failed quotes as in E18. Dev, gpt-6-luna live.
+  - Decided before the run: choose B2 if its correctness is within 2 points of E17, else the plain prompt.
+- **Cost:** answers $0.46 (Anthropic); judging $0.50 for both rows (OpenAI).
+- **Latency:** answers P50 4,276 ms, P95 13,225 ms (E17: 2,724 and 7,169).
+- **Takeaway:** the rule recovered half of B's loss, not all of it.
+  - Answers grew from 77 to 94 words (E17: 132).
+  - Correctness is still 4 points below E17 (−0.040, −0.073 to −0.007), so by the rule set before the run, B2 is not chosen.
+  - B2-drop has the best citations and faithfulness of any run: citation precision 0.994, citation recall 0.943, faithfulness 0.935.
+
+| Run | Correctness | Completeness | Faithfulness | Citation precision | Citation recall | Words | Answer P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E17, prompt only | **0.810** | **0.761** | 0.910 | 0.977 | 0.812 | 132 | 7.2 s |
+| E18 B, quotes | 0.759 | 0.683 | 0.922 | 0.984 | 0.926 | 77 | 10.1 s |
+| B2, quotes + completeness rule | 0.770 | 0.731 | **0.935** | 0.982 | 0.934 | 94 | 13.2 s |
+| B2-drop | 0.773 | 0.729 | **0.935** | **0.994** | **0.943** | 94 | 13.2 s |
+
+**Paired, minus E17:**
+
+| Run | Correctness | Completeness | Correct → incorrect | Incorrect → correct |
+| --- | --- | --- | ---: | ---: |
+| B2 | −0.040 (−0.073 to −0.007) | −0.031 (−0.052 to −0.009) | 21 | 9 |
+| B2-drop | −0.037 (−0.070 to −0.003) | −0.033 (−0.055 to −0.010) | 20 | 9 |
+
+**Other details:**
+- The quote check changed 16 answers and removed 9 sentences.
+- Unanswerable questions: 8 of 12 used the marker, none were answered wrongly. False refusals: 10 of 288.
+- By question type, correctness is still lower on project_related (0.292, E17 0.417) and constrained (0.833, E17 0.944), but basic recovered its completeness (0.864, E17 0.871).
+
+**Failure examples:**
+- `qst_0020` (basic, incorrect): says an omitted `max_tokens` is unspecified; the gold answer says it also falls back to model defaults.
+- `qst_0053` (basic, unsupported claim): "any other route is reported as `__other__`" generalises the quoted cap rule.
+- `qst_0143` (basic, false refusal): the marker, with every gold document in the context, as in E17.
+- `qst_0010` and `qst_0038` (basic, bad citation): one quote each that is not word for word in its chunk, so B2-drop removes that citation.
+

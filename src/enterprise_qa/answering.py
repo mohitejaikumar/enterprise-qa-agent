@@ -283,6 +283,25 @@ def parse_quotes_reply(reply: str, chunks: Sequence[ContextChunk]) -> tuple[list
     return sentences, data["status"] == NO_ANSWER
 
 
+QUOTES_FULL_RULES = """\
+- Quoting must not make the answer shorter. Be as complete as you would be without quotes: give
+  every detail the question asks for (each item, step, number, date, name and owner), from every
+  block that holds part of the answer.
+- A sentence that combines facts from several blocks cites each of them, one quote per block.
+"""
+QUOTES_FULL_MAX_TOKENS = 8_000  # quoted JSON is long; 13 of 300 B answers passed 3,000 tokens
+
+
+def build_quotes_full_request(
+    question: str, chunks: Sequence[ContextChunk], settings: Answering
+) -> dict[str, Any]:
+    """B2: option B plus a completeness rule and room for longer replies (E19)."""
+    request = build_quotes_request(question, chunks, settings)
+    request["system"] = QUOTES_PROMPT + QUOTES_FULL_RULES
+    request["max_tokens"] = QUOTES_FULL_MAX_TOKENS
+    return request
+
+
 @dataclass(frozen=True)
 class Style:
     """How the model is asked to cite, and how its reply is read."""
@@ -407,6 +426,7 @@ def answer_question(
 STYLES = {
     "markers": Style("markers", build_request, parse_reply),
     "quotes": Style("quotes", build_quotes_request, parse_quotes_reply),
+    "quotes-full": Style("quotes-full", build_quotes_full_request, parse_quotes_reply),
 }
 MARKER_STYLE = STYLES["markers"]
 
