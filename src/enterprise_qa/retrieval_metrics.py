@@ -1,8 +1,12 @@
 """Score retrieval runs against gold documents, with intervals that show sampling noise.
 
-Relevance is binary: a document is gold or it is not. Questions without gold documents cannot
-be scored and are only counted. Recall@k stays below 1 for a question with more than k gold
-documents, and precision@k is low by construction because most questions have one.
+Every metric here is document level. Relevance is binary: a document is gold or it is not, and
+a document counts as found when any of its chunks is ranked, even if the chunk with the answer is
+not. context_precision.py and context_recall.py measure the chunks themselves.
+
+Questions without gold documents cannot be scored and are only counted. Recall@k stays below 1
+for a question with more than k gold documents, and precision@k is low by construction because
+most questions have one.
 
 Usage: python -m enterprise_qa.retrieval_metrics RUN.jsonl --split dev [--compare OTHER.jsonl]
 """
@@ -326,7 +330,8 @@ def format_report(report: Report) -> str:
     )
     parts = [
         f"{report.overall.n} questions scored, {report.unlabelled} left out (no gold documents). "
-        f"Fewest documents returned for a question: {report.fewest_returned}.",
+        f"Fewest documents returned for a question: {report.fewest_returned}. Document level: a "
+        "gold document counts as found when any of its chunks is ranked.",
         overall,
     ]
     for heading, groups in (("question type", report.by_type), ("source", report.by_source)):

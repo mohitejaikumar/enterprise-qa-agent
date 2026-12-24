@@ -100,7 +100,9 @@ ABSTENTION_TEXT = "The available documents do not contain the answer to this que
 NOT_JUDGED = "not judged yet"
 UNANSWERABLE: QuestionType = "info_not_found"
 
-CallKind = Literal["correctness", "fact", "outcome", "faithfulness", "citations", "context"]
+CallKind = Literal[
+    "correctness", "fact", "outcome", "faithfulness", "citations", "context", "relevance"
+]  # fmt: skip
 SentenceVerdict = Literal[
     "supported", "unsupported", "absence_true", "absence_false", "no_claim"
 ]  # fmt: skip
@@ -183,6 +185,16 @@ class ContextOutput(_Output):
     facts: list[ContextItem]
 
 
+class RelevanceItem(_Output):
+    id: str
+    reason: str
+    verdict: Literal["relevant", "not_relevant"]
+
+
+class RelevanceOutput(_Output):
+    passages: list[RelevanceItem]
+
+
 OUTPUTS: dict[CallKind, type[_Output]] = {
     "correctness": CorrectnessOutput,
     "fact": FactOutput,
@@ -190,6 +202,7 @@ OUTPUTS: dict[CallKind, type[_Output]] = {
     "faithfulness": FaithfulnessOutput,
     "citations": CitationsOutput,
     "context": ContextOutput,  # used by context_recall.py
+    "relevance": RelevanceOutput,  # used by context_precision.py
 }
 
 
@@ -715,6 +728,9 @@ class JudgedAnswer(BaseModel):
     judge: str
     outcome: Outcome | None = None  # None after an error
     gold_in_context: bool | None  # None when the question has no gold documents
+    # Chunk level: every answer fact is in the chunks the answer saw (from context_recall).
+    # None when no context recall run covers this answer.
+    facts_in_context: bool | None = None
     correct: bool | None = None
     correct_reason: str = ""
     facts: list[JudgedFact] = []
@@ -861,6 +877,7 @@ class Refusals(BaseModel):
     incorrect: int  # judged incorrect by the official metric, whatever the outcome
     refused: int  # by marker or in prose
     refused_with_gold: int  # refused although every gold document was in the context
+    refused_with_facts: int | None = None  # refused although the chunks shown held every fact
 
 
 class Report(BaseModel):
@@ -913,7 +930,11 @@ def _refusals(judged: Sequence[JudgedAnswer]) -> Refusals:
         incorrect=sum(j.correct is False for j in judged),
         refused=len(refused),
         refused_with_gold=sum(j.gold_in_context is True for j in refused),
-    )
+        refused_with_facts=(
+            sum(j.facts_in_context is True for j in refused)
+            if any(j.facts_in_context is not None for j in judged) else None
+        ),
+    )  # fmt: skip
 
 
 def summarise(judged: Sequence[JudgedAnswer]) -> Report:
@@ -958,10 +979,16 @@ def format_report(report: Report) -> str:
             counts = " | ".join(str(group.outcomes.get(o, 0)) for o in outcomes)
             lines.append(f"| {name} | {group.n} | {counts} |")
         a, u = report.answerable, report.unanswerable
+        chunk_level = (
+            f"{a.refused_with_facts} with every answer fact in the chunks shown (chunk level)"
+            if a.refused_with_facts is not None
+            else "chunk level unknown: run context_recall on this answer file"
+        )
         lines += [
             "",
-            f"False refusals: {a.refused} of {a.n} answerable questions, {a.refused_with_gold} of "
-            "them with every gold document in the context.",
+            f"Refusals: {a.refused} of {a.n} answerable questions. {chunk_level}; "
+            f"{a.refused_with_gold} with every gold document in the context (document level, "
+            "which counts a refusal as false even when the answer's chunk was not shown).",
             f"Wrong answers to unanswerable questions: {u.incorrect} of {u.n}.",
         ]
     lines += [
@@ -979,8 +1006,12 @@ def failure_examples(
     kinds: dict[str, list[tuple[JudgedAnswer, str]]] = {}
     for j in sorted(judged, key=lambda j: j.question_id):
         if j.outcome in ("marker", "declined") and j.question_type != UNANSWERABLE:
-            found = "was" if j.gold_in_context else "was not"
-            detail = f"{j.outcome}, and the gold evidence {found} all in the context"
+            if j.facts_in_context is not None:
+                found = "were" if j.facts_in_context else "were not"
+                detail = f"{j.outcome}, and the answer facts {found} all in the chunks shown"
+            else:
+                found = "was" if j.gold_in_context else "was not"
+                detail = f"{j.outcome}, and every gold document {found} in the context"
             kinds.setdefault("false refusal", []).append((j, detail))
         elif j.correct is False:
             kinds.setdefault("incorrect", []).append((j, j.correct_reason))
@@ -1340,6 +1371,8 @@ def judge_answers(args: argparse.Namespace, cache: Cache, ledger: Ledger) -> Non
         return
 
     judged = [assemble(a, questions[a.question_id], args.model, cache, **wanted) for a in answers]
+    add_facts_in_context(judged, context_recall_path(cache.directory, args.answers.stem,
+                                                     args.split, args.model))  # fmt: skip
     path = cache.directory / f"{args.answers.stem}-{args.split}-{args.model}.jsonl"
     _write(path, "".join(j.model_dump_json() + "\n" for j in judged))
     print(f"### {args.answers.stem}, {args.split} split, judged by {args.model}\n")
@@ -1347,6 +1380,26 @@ def judge_answers(args: argparse.Namespace, cache: Cache, ledger: Ledger) -> Non
     if args.split == "dev":
         print(f"\n#### Failure examples\n\n{failure_examples(judged, questions) or 'none'}")
     print(f"\nwrote {path}")
+
+
+def context_recall_path(directory: Path, stem: str, split: str, model: str) -> Path:
+    """Where context_recall writes its results for all chunks of an answer file."""
+    return directory / f"context-{stem}-{split}-kall-{model}.jsonl"
+
+
+def add_facts_in_context(judged: Sequence[JudgedAnswer], path: Path) -> None:
+    """Fill facts_in_context from a context recall run, if one exists. Results that failed or
+    have no information facts leave it None."""
+    if not path.exists():
+        return
+    found = {}
+    for line in path.read_text().split("\n"):
+        if line.strip():
+            row = json.loads(line)
+            if not row.get("error") and row.get("facts"):
+                found[row["question_id"]] = all(f["found"] for f in row["facts"])
+    for j in judged:
+        j.facts_in_context = found.get(j.question_id)
 
 
 def export_labels(args: argparse.Namespace) -> None:

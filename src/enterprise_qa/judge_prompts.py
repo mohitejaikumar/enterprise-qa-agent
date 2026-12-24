@@ -154,3 +154,16 @@ Return one entry per fact, with the same ids and in the same order. Keep each re
 Input:
 {data}
 """.strip()
+
+RELEVANCE = """
+Decide which retrieved passages are relevant to a question.
+
+The input is a JSON object with a question, a reference answer with the facts it rests on, and passages with ids. The reference answer is correct. Use it to know what the right answer is, and judge each passage on its own.
+
+A passage is "relevant" when it states at least one piece of information that the reference answer uses, and it is about the subject the question asks about. Different wording is fine. A passage is "not_relevant" when it is only on the same topic, gives background the answer does not need, or is about a different customer, incident, document, product, version or time, even if it looks similar. If you are unsure, choose "not_relevant".
+
+Return one entry per passage, with the same ids and in the same order. Keep each reason to one sentence.
+
+Input:
+{data}
+""".strip()

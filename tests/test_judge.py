@@ -234,8 +234,32 @@ def test_refusals_by_marker_and_in_prose_are_reported_apart(cache):
     assert report.unanswerable.outcomes == {"declined": 1, "full": 1}
     assert report.unanswerable.incorrect == 1
     text = judge.format_report(report)
-    assert "False refusals: 2 of 3 answerable questions, 1 of them" in text
+    assert "Refusals: 2 of 3 answerable questions. chunk level unknown" in text
+    assert "1 with every gold document in the context (document level" in text
     assert "Wrong answers to unanswerable questions: 1 of 2." in text
+
+
+def test_false_refusals_at_chunk_level_come_from_context_recall(cache, tmp_path):
+    rows = [
+        judged(cache, answer(abstained=True, qid="q1"), question("q1", gold=("doc-x",))),
+        judged(cache, answer(("The blocks do not say.", []), qid="q2"),
+               question("q2", gold=("doc-x",)), sentences={"S1": "absence_true"},
+               outcome="declined"),
+    ]  # fmt: skip
+    path = tmp_path / "context.jsonl"
+    path.write_text(
+        '{"question_id": "q1", "facts": [{"found": true}, {"found": true}]}\n'
+        '{"question_id": "q2", "facts": [{"found": true}, {"found": false}]}\n'
+    )
+    judge.add_facts_in_context(rows, path)
+    assert [r.facts_in_context for r in rows] == [True, False]
+    report = judge.summarise(rows)
+    assert report.answerable.refused_with_facts == 1
+    assert "1 with every answer fact in the chunks shown (chunk level)" in judge.format_report(
+        report
+    )
+    judge.add_facts_in_context(rows, tmp_path / "missing.jsonl")  # no run: left as it was
+    assert rows[0].facts_in_context is True
 
 
 # --- Aggregation ---
