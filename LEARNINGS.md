@@ -133,6 +133,9 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 40. A prompt rule did not stop answers about the wrong company
 - With the gold documents hidden, the E17 prompt gave 4 of 40 confident wrong answers, built from a similar company or incident. A near-match check gave 4 again, and so did a strict one. Each run had 4, but 7 questions took turns, and 6-10 questions flipped between refusing and answering from run to run. Leave to "name the closest match" made it worse: the model described near matches instead of declining. Measure rerun noise before reading a change of one or two answers (E22-E24).
 
+### 41. Rerunning the same system moved correctness 3.7 points
+- Five runs of the unchanged E17 system scored 0.783 to 0.820 (E25). Gate F's rule, "within 2 points of E17", was smaller than this spread, and each B variant was run once. Paired intervals resample questions but not answers. Before comparing two prompts on one run each, run one of them twice. The regression suite therefore asks for pass^5 and sets its bar from a run left out, not from 100%.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget

@@ -40,7 +40,7 @@
 - [ ] Recency for conflicting documents: each chunk's date in the context (D25)
 - [x] "I don't know" behaviour: false refusals against hallucinations. Hidden-evidence: 25 of 40 refuse, 4 wrong; two prompt rules did not help, E17 prompt kept (E22-E24, D28)
 - [x] **Gate F:** citation enforcement. Plain answer first, then quotes from a second call (A+D, D27)
-- [ ] Answer regression suite: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money
+- [x] Answer regression suite: 212 dev questions pass^5, bar 0.931 (E25, `answer_suite`). Spec was: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money
 
 ## Phase 4: Deploy and measure latency
 - [ ] Full-corpus gate (D26): full run (~$10 Voyage), free partial run (BM25 + header + rerank), or deploy the subset with the gap stated

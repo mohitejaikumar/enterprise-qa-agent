@@ -849,3 +849,32 @@ Faithfulness 0.797 over the 29 answers with text (E17: 0.910). Citation precisio
 - `qst_0095` (declined in E22, full and wrong here): it lists five prompt families from a similar synthetic-workload document.
 - `qst_0033` (full and correct in E22, declined here): the near-duplicate that held the answer is now refused. The strict rule also costs right answers.
 - `qst_0086` (partial → marker): the rule worked as meant.
+
+### E25. Answer regression suite: five runs of the E17 system, pass^5 (2026-12-24, `answer_suite build`)
+
+- **Question:** which dev questions does the unchanged system get right every time? How far does correctness move from one run to the next with nothing changed?
+- **Config:**
+  - E17 (run 1), plus four more answers to the same 300 prompts with the same contexts (`answering --repeat 2..5`).
+  - Correctness alone was judged (`judge run --metrics correctness`, gpt-6-luna live). One answer in run 2 hit `max_tokens` and passed on retry.
+  - The suite is every question judged correct in all five runs (pass^5). The bar comes from leave-one-out: build the suite from four runs, score the fifth, take the worst of the five scores and subtract 2 points.
+- **Cost:** answers $1.40 (Anthropic, total $6.10); judging $0.30 (OpenAI, total $10.16).
+- **Takeaway:** correctness moves from 0.783 to 0.820 across five runs of an unchanged system, a 3.7-point spread.
+  - 212 of 300 questions (70.7%) are correct in all five runs. These make up the suite.
+  - 40 are wrong in all five. 48 are mixed.
+  - A fresh run of the unchanged system scores 0.951 to 0.991 on a suite built without it, so the bar is 0.931.
+  - Single-run differences of about 2 points, such as B3 and B2-medium against E17 (E20), are inside this spread. The paired intervals in E18-E20 account for part of it, because they resample questions, but they do not account for the answers varying.
+
+| Run | 1 (E17) | 2 | 3 | 4 | 5 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Correctness | 0.810 | 0.800 | 0.817 | 0.820 | 0.783 |
+| On the suite built from the other four | 0.991 | 0.977 | 0.981 | 0.986 | 0.951 |
+
+Correct runs per question: 0 of 5: 40 questions; 1: 7; 2: 6; 3: 10; 4: 25; 5: 212.
+
+By type (pass^5 of n, mixed): basic 89/105, 13 mixed; semantic 47/75, 11; intra_document_reasoning 20/24, 2; project_related 4/24, 9; constrained 14/18, 4; conflicting_info 8/12, 3; completeness 3/12, 3; miscellaneous 11/12, 1; info_not_found 12/12, 0; high_level 4/6, 2. The multi-document types (project_related, completeness) are the least stable as well as the least correct.
+
+**How to use it:** answer the 212 suite questions with the changed system (`answering --ids`), judge with `--metrics correctness`, then run `answer_suite check JUDGED.jsonl`. It exits 1 below 0.931. A run costs about $0.25 Anthropic and $0.05 OpenAI.
+
+**Failure examples (unstable questions):**
+- 25 questions pass 4 of 5 runs. They are mostly basic and semantic, and they fail on a run that leaves out one fact or hedges.
+- `project_related`: only 4 of 24 are always right, and 9 are mixed. Answers to multi-part questions vary in which parts they cover.
