@@ -302,6 +302,23 @@ def build_quotes_full_request(
     return request
 
 
+QUOTES_INFER_RULES = """\
+- A sentence may state a conclusion that no single passage says in so many words, when it follows
+  directly from the quoted passages taken together (for example, a cause and its effect stated in
+  different places). Quote every passage the conclusion rests on. Do not hedge a conclusion the
+  passages support, and do not draw one that needs facts the blocks do not give.
+"""
+
+
+def build_quotes_infer_request(
+    question: str, chunks: Sequence[ContextChunk], settings: Answering
+) -> dict[str, Any]:
+    """B3: B2 plus leave to state conclusions that follow from several quotes (E20)."""
+    request = build_quotes_full_request(question, chunks, settings)
+    request["system"] += QUOTES_INFER_RULES
+    return request
+
+
 @dataclass(frozen=True)
 class Style:
     """How the model is asked to cite, and how its reply is read."""
@@ -427,6 +444,7 @@ STYLES = {
     "markers": Style("markers", build_request, parse_reply),
     "quotes": Style("quotes", build_quotes_request, parse_quotes_reply),
     "quotes-full": Style("quotes-full", build_quotes_full_request, parse_quotes_reply),
+    "quotes-infer": Style("quotes-infer", build_quotes_infer_request, parse_quotes_reply),
 }
 MARKER_STYLE = STYLES["markers"]
 
@@ -658,11 +676,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--style", choices=sorted(STYLES), default="markers", help="how to cite (with --chunks)"
     )
     parser.add_argument("--workers", type=int, default=4, help="calls in flight at once")
+    parser.add_argument(
+        "--effort", choices=("low", "medium", "high"), help="override the config effort"
+    )
     parser.add_argument("--dry-run", action="store_true", help="show size and cost, call nothing")
     args = parser.parse_args(argv)
 
     config = load_config()
     settings, price = config.answering, config.prices[config.answering.model]
+    if args.effort:
+        settings = settings.model_copy(update={"effort": args.effort})
     questions = choose_questions(load_questions(), load_split()[args.split], args.limit, args.ids)
     name = args.retrieval.stem
     if args.chunks:

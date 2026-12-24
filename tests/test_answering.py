@@ -359,3 +359,14 @@ def test_chunk_output_path_changes_with_the_chunks_shown(tmp_path):
     first = answering.chunk_output_path(tmp_path, "run", "dev", one, settings, 5_000)
     assert first != answering.chunk_output_path(tmp_path, "run", "dev", two, settings, 5_000)
     assert "-b5000-" in first.name
+
+
+def test_quotes_infer_request_extends_quotes_full() -> None:
+    settings = Answering(model="m", effort="low", top_k=5, max_output_tokens=1_000)
+    chunks = [ContextChunk(chunk_id="a#0", doc_id="a", title="t", text="x")]
+    full = answering.build_quotes_full_request("q?", chunks, settings)
+    infer = answering.build_quotes_infer_request("q?", chunks, settings)
+    assert infer["system"] == full["system"] + answering.QUOTES_INFER_RULES
+    assert infer["max_tokens"] == full["max_tokens"]
+    assert infer["output_config"] == full["output_config"]
+    assert answering.STYLES["quotes-infer"].parse is answering.parse_quotes_reply
