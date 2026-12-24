@@ -1006,13 +1006,15 @@ def failure_examples(
     kinds: dict[str, list[tuple[JudgedAnswer, str]]] = {}
     for j in sorted(judged, key=lambda j: j.question_id):
         if j.outcome in ("marker", "declined") and j.question_type != UNANSWERABLE:
+            false = j.facts_in_context if j.facts_in_context is not None else j.gold_in_context
+            kind = "false refusal" if false else "refusal, evidence not shown"
             if j.facts_in_context is not None:
                 found = "were" if j.facts_in_context else "were not"
                 detail = f"{j.outcome}, and the answer facts {found} all in the chunks shown"
             else:
                 found = "was" if j.gold_in_context else "was not"
                 detail = f"{j.outcome}, and every gold document {found} in the context"
-            kinds.setdefault("false refusal", []).append((j, detail))
+            kinds.setdefault(kind, []).append((j, detail))
         elif j.correct is False:
             kinds.setdefault("incorrect", []).append((j, j.correct_reason))
         if bad := [s for s in j.sentences if s.verdict in ("unsupported", "absence_false")]:

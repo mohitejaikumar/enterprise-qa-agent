@@ -979,7 +979,7 @@ Verdicts: hidden contexts 152 insufficient, 73 partial, 41 conflicting, 16 suffi
   - Hidden contexts are the same in r1 and r2, so their S2 verdicts and routed answers are shared; only the sufficient-route answers differ.
   - Judged with `--metrics refusals`.
   - New: **chunk-level false refusals.** `context_recall` (gpt-6-luna) checks whether every information fact of the gold answer is in the chunks the answer saw. A refusal is false only then.
-- **Cost:** S2 $0.72, routed answers $0.20 (Anthropic, total $9.52); judging $0.17 and context recall $0.33 (OpenAI, total $10.74).
+- **Cost (from the ledger):** S2 $0.72, routed answers $0.37 (Anthropic, total $9.69); judging $0.06 and context recall $0.23 (OpenAI, total $10.52).
 - **Latency:** S2 runs before the answer, adding P50 2.8 s and P95 5.7 s to time to first token.
 - **Takeaway:** the candidates route alone passes the rule. No other route or combination does better on both sides.
   - Hidden wrong full answers: 26 → 13 (−4.6 points, −7.4 to −2.1) and 40 → 22 (−6.4, −9.6 to −3.5), a 45-50% cut.
