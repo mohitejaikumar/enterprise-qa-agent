@@ -406,6 +406,8 @@ def parse_output(call: Call, text: str) -> _Output:
         returned = [item.id for item in output.sentences]
     elif isinstance(output, ContextOutput):
         returned = [item.id for item in output.facts]
+    elif isinstance(output, RelevanceOutput):
+        returned = [item.id for item in output.passages]
     elif isinstance(output, CitationsOutput):
         returned = [item.id for item in (*output.pairs, *output.groups)]
         if any("-C" not in p.id for p in output.pairs) or any("-C" in g.id for g in output.groups):

@@ -15,8 +15,8 @@ Per question, over the chunks shown, best first:
 The same are given with the document view, where a chunk counts when its document is gold,
 and with a free word-overlap check, to show how far each agrees with the judge.
 
-    uv run python -m enterprise_qa.context_precision run    CONTEXTS --model M [--dry-run]
-    uv run python -m enterprise_qa.context_precision report CONTEXTS --model M
+    uv run python -m enterprise_qa.context_precision run CONTEXTS --model M [--limit N] [--dry-run]
+    uv run python -m enterprise_qa.context_precision report CONTEXTS --model M [--limit N]
 """
 
 import argparse
@@ -252,6 +252,9 @@ def evaluate(args: argparse.Namespace, cache: Cache, ledger: Ledger) -> None:
         q.question_id: q for q in load_questions() if q.question_id in ids and information_facts(q)
     }
     contexts = {i: c for i, c in load_contexts(args.contexts, None).items() if i in questions}
+    if args.limit:
+        kept = sorted(contexts, key=lambda i: hashlib.sha256(i.encode()).hexdigest())
+        contexts = {i: contexts[i] for i in kept[: args.limit]}
     if not contexts:
         raise ValueError(f"no context for any {args.split} question")
     name = f"{args.contexts.stem}-{args.split}"
@@ -290,6 +293,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("contexts", type=Path, help="JSONL file of contexts, such as answers")
     parser.add_argument("--model", choices=config.judging.candidates, required=True)
     parser.add_argument("--split", choices=["dev", "test"], default="dev")
+    parser.add_argument("--limit", type=int, metavar="N", help="a fixed sample of N questions")
     parser.add_argument("--dry-run", action="store_true", help="show the cost and stop")
     args = parser.parse_args(argv)
     cache = Cache(config.paths.cache / "judgements")

@@ -2,7 +2,9 @@
 and its verdict chooses how the answer is written (E28).
 
     uv run python -m enterprise_qa.routing check  ANSWERS.jsonl [--dry-run]  # S2 verdicts
-    uv run python -m enterprise_qa.routing answer ANSWERS.jsonl [--dry-run]  # routed answers
+    uv run python -m enterprise_qa.routing answer ANSWERS.jsonl [--routes R...] [--dry-run]
+
+D29 keeps only the candidates route, the default of --routes. E28 measured all four.
 
 ANSWERS is a run of the plain prompt (E17 style). It supplies the context each question was
 answered from, and the answer kept on the "sufficient" route. Routes:
@@ -51,6 +53,8 @@ from enterprise_qa.schemas import Answer, ContextChunk
 from enterprise_qa.spend import Ledger
 
 VERDICTS = ("sufficient", "partial", "versions", "candidates", "insufficient")
+ROUTES = ("partial", "versions", "candidates", "insufficient")  # verdicts that change the answer
+ADOPTED = ("candidates",)  # D29
 CHUNKS = "blocks-400-extras"
 EXTRA_TOKENS = 4_000  # added on the partial route; about 10 chunks of 400 tokens
 META_FIELDS = ("Source", "Author", "Date", "Updated")
@@ -198,6 +202,13 @@ def abstain(answer: Answer, note: str) -> Answer:
                                      "raw": f"insufficient context. {note}"})  # fmt: skip
 
 
+def switched(route: Route, routes: Sequence[str]) -> Route:
+    """A route that is not switched on keeps the plain answer."""
+    if route.route in ROUTES and route.route not in routes:
+        return Route(route=f"{route.route} (off)")
+    return route
+
+
 class Routed(BaseModel):
     """One routed question: the route taken and the new answer, if the route wrote one."""
 
@@ -232,7 +243,9 @@ def check_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
                     dry_run, abstentions=True)  # fmt: skip
 
 
-def answer_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
+def answer_all(
+    answers_path: Path, workers: int, dry_run: bool, routes: Sequence[str] = ADOPTED
+) -> Path:
     """Write ANSWERS-routed.jsonl: the plain answer, an abstention or the route's new answer."""
     config = load_config()
     settings, price = config.answering, config.prices[config.answering.model]
@@ -247,7 +260,7 @@ def answer_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
             by_doc.setdefault(c.doc_id, []).append(c)
     for doc in by_doc.values():
         doc.sort(key=lambda c: int(c.chunk_id.rsplit("#", 1)[1]))
-    plans = {q: plan(a, rows.get(q), by_doc, heads) for q, a in answers.items()}
+    plans = {q: switched(plan(a, rows.get(q), by_doc, heads), routes) for q, a in answers.items()}
     styles = {"plain": PLAIN, "versions": VERSIONS, "candidates": CANDIDATES}
 
     calls_path = routed_calls_path(answers_path)
@@ -280,18 +293,19 @@ def answer_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
         list(pool.map(work, todo))
 
     done = {r.question_id: r for r in _read_routed(calls_path) if r.answer}
-    out_rows, routes = [], {}
+    out_rows, taken = [], {}
     for qid, answer in answers.items():
         p = plans[qid]
-        routes[qid] = p.route
+        taken[qid] = p.route
         if p.route == "insufficient":
             answer = abstain(answer, rows[qid].note)
         elif p.style and qid in done:
             answer = done[qid].answer  # type: ignore[assignment]
         out_rows.append(answer)
-    out = answers_path.with_name(f"{answers_path.stem}-routed.jsonl")
+    suffix = "routed" if set(routes) == set(ROUTES) else "-".join(sorted(routes))
+    out = answers_path.with_name(f"{answers_path.stem}-{suffix}.jsonl")
     out.write_text("".join(a.model_dump_json() + "\n" for a in out_rows))
-    out.with_suffix(".routes.json").write_text(json.dumps(routes, indent=1) + "\n")
+    out.with_suffix(".routes.json").write_text(json.dumps(taken, indent=1) + "\n")
     failed = sum(1 for q, p in plans.items() if p.style and q not in done)
     print(f"wrote {out}; {failed} routed answers failed and kept the plain answer")
     return out
@@ -311,11 +325,19 @@ def main(argv: Sequence[str] | None = None) -> None:
         c.add_argument("answers", type=Path)
         c.add_argument("--workers", type=int, default=6)
         c.add_argument("--dry-run", action="store_true")
+        if name == "answer":
+            c.add_argument(
+                "--routes",
+                nargs="+",
+                choices=ROUTES,
+                default=list(ADOPTED),
+                help="routes switched on; the rest keep the plain answer (D29)",
+            )
     args = cli.parse_args(argv)
     if args.command == "check":
         check_all(args.answers, args.workers, args.dry_run)
     else:
-        answer_all(args.answers, args.workers, args.dry_run)
+        answer_all(args.answers, args.workers, args.dry_run, args.routes)
 
 
 if __name__ == "__main__":

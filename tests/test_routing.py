@@ -56,3 +56,13 @@ def test_route_styles_add_their_rules_to_the_plain_prompt():
         "system"
     ].endswith(routing.CANDIDATES_RULES)
     assert routing.VERSIONS.name != routing.CANDIDATES.name
+
+
+def test_routes_not_switched_on_keep_the_plain_answer():
+    by_doc = {"a": [chunk("a#0"), chunk("a#1")]}
+    a = answer("a#0")
+    row = routing.S2Row(question_id="q", verdict="partial", blocks=[1])
+    off = routing.switched(routing.plan(a, row, by_doc, HEADS), routing.ADOPTED)
+    assert off.style == "" and off.route == "partial (off)"
+    row = routing.S2Row(question_id="q", verdict="candidates", blocks=[1])
+    assert routing.switched(routing.plan(a, row, by_doc, HEADS), routing.ADOPTED).style
