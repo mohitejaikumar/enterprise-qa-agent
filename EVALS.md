@@ -916,3 +916,33 @@ Hidden outcomes, r1: 77 marker, 44 declined, 133 partial, 28 full; correct 7, fr
 **Failure examples:**
 - `qst_0038`, `qst_0122`, `qst_0185`, `qst_0240`, `qst_0254`, `qst_0455` (normal, correct in E17): V found a condition "contradicted" and declined. These are the false refusals a hard veto adds.
 - The baseline r1 against r2: 14 more wrong full answers in r2 with nothing changed. On the 40-question set this was invisible, at about 1-2 questions.
+
+### E27. A sufficiency check before the answer (S), as in the RAG literature (2026-12-24, `citing sufficiency`)
+
+- **Question:** a second call judges whether the context is sufficient before reading the answer, and only "insufficient" declines. Partial and conflicting contexts keep their answers, so this is not a hard veto on partial answers. Does it do better than V (E26)?
+- **Rule:** the same as E26. Also counted: E17's false refusals that S calls sufficient, which a "rescue" route would answer again.
+- **Config:**
+  - Haiku 5.5 at effort low, structured outputs. It sees the question and all the answer's context blocks, but not the answer.
+  - Verdicts: sufficient, partial, insufficient (including blocks about a similar but different thing), conflicting.
+  - Run once on the hidden contexts, which are the same for r1 and r2, so the verdicts are reused, and once on E17's normal contexts. Judged with `--metrics refusals`.
+- **Cost:** $0.60 (Anthropic, total $8.60); judging $0.01 (OpenAI; nearly all cached).
+- **Takeaway:** fails, like V.
+  - Wrong full answers: 26 → 22 and 40 → 35 (−1.4 and −1.8 points, intervals below zero), only 13-15% fewer.
+  - Normal: false refusals 9 → 17 and correctness −2.0 (−3.7 to −0.7).
+  - Rescue would recover none: S calls 6 of E17's 9 false refusals insufficient, 2 conflicting and 1 partial, so it agrees with the model's refusals.
+  - **What it shows:** S finds most contexts with missing evidence. It calls 152 of the 282 hidden contexts insufficient (54%), against 26 of 300 normal ones.
+  - But the confident wrong answers come from contexts it does not call insufficient: 22 of 26 in r1 and 35 of 40 in r2 are judged sufficient, partial or conflicting.
+  - These are the near duplicates that match the question's description (E26's type 2). A check that reads only the question and the context cannot tell them from the real document.
+
+| Run | Hidden: refused | Hidden: wrong full | Normal: correctness | Normal: false refusals |
+| --- | ---: | ---: | ---: | ---: |
+| E17, r1 / r2 | 121 / 116 | 26 / 40 | 0.810 | 9 |
+| V on r1 / r2 / E17 (E26) | 161 / 167 | 22 / 34 | 0.790 | 19 |
+| S on r1 / r2 / E17 | 171 / 164 | 22 / 35 | 0.790 | 17 |
+
+Verdicts: hidden contexts 152 insufficient, 73 partial, 41 conflicting, 16 sufficient. Normal contexts 143 sufficient, 70 conflicting, 61 partial, 26 insufficient. Wrong full answers in r1 by verdict: 9 conflicting, 7 sufficient, 6 partial, 4 insufficient.
+
+**Failure examples:**
+- `qst_0017`, `qst_0038`, `qst_0170`, `qst_0185`, `qst_0281`, `qst_0456` (normal, correct in E17): S judged the context insufficient and the right answer was withdrawn.
+- 7 of r1's 26 wrong full answers had contexts S judged *sufficient*. The near duplicate looked like a complete answer even to a reader told to watch for a different company, incident or time.
+- 70 of 300 normal contexts were judged conflicting. The benchmark plants near duplicates widely, so "show both sources" for every conflict would change a quarter of answers. It was not tried.

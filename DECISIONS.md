@@ -263,6 +263,7 @@ Gates A-G are open until eval numbers exist.
   - Levers not tried: the reranker's top score as a "nothing relevant" signal, effort medium, and showing the question's named entities next to the blocks. These are candidates for Gate G or later work, not Phase 3.
   - The 300 dev answers with B (E23) were generated but not judged.
   - Re-checked on all 282 answerable dev questions (E26), after the owner asked to solve it. The two baseline runs gave 9.2% and 14.2% wrong full answers. The conditions verifier V cut them only 15% and doubled false refusals (9 → 19), and effort medium did not change them. The E17 prompt stays.
+  - A sufficiency check before the answer (E27) did the same: −13-15% wrong answers, false refusals 9 → 17. 22 of 26 wrong answers came from contexts it did not call insufficient, so what is left is mostly near duplicates that match the question's description, which no check of question and context can separate from the real document. In the app, the citation and snippet let the reader see which document the answer came from.
   - D27's quote call stays on top of the E17 answer.
 
 ## Open

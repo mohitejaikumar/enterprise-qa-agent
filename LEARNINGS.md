@@ -136,6 +136,9 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 41. Rerunning the same system moved correctness 3.7 points
 - Five runs of the unchanged E17 system scored 0.783 to 0.820 (E25). Gate F's rule, "within 2 points of E17", was smaller than this spread, and each B variant was run once. Paired intervals resample questions but not answers. Before comparing two prompts on one run each, run one of them twice. The regression suite therefore asks for pass^5 and sets its bar from a run left out, not from 100%.
 
+### 42. Checks traded hallucinations for false refusals almost one for one
+- On 282 dev questions with their gold hidden, a conditions verifier after the answer (V) and a sufficiency judge before it (S) each cut confident wrong answers by about 15%. Each roughly doubled false refusals on normal questions (9 → 17-19) and cost 2 points of correctness (E26, E27). Two reruns of the unchanged system differed by 5 points in wrong answers, more than either check removed. The wrong answers that remained came from contexts that even S called sufficient or conflicting: near duplicates that fit the question's description. A check can only move along the trade-off; it cannot see an error the text does not show. Effort medium did not help either.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
