@@ -757,3 +757,35 @@ By question type (citation precision / citation recall): basic 0.965 / 0.804 (10
 - `qst_0076` (basic): "Only those provisioned after …" where the chunk has "only those …". This is a case-only miss.
 - `qst_0240` (paraphrase): "causes brief unmetered bursts" is not in the chunk. The quote rewrites the passage.
 - `qst_0183` S10: "The blocks do not explicitly map each recommendation … so that mapping is not specified." No quote, correctly, since an absence has no passage. It is still counted against the 90% figure.
+
+### E22. "I don't know" when the evidence is missing: the 40 hidden-evidence questions (2026-12-24, `answering --hide-evidence`)
+
+- **Question:** when search cannot find the documents that hold the answer, does the E17 prompt say so, or does it answer from whatever it was shown?
+- **Config:**
+  - The 40 hidden-evidence dev questions (D12). Their gold documents' chunks are taken out of each cached Phase 2 ranking, and the context is filled to 5,000 tokens from the rest.
+  - This approximates search over a corpus without those documents. Candidates below the fused top 100 that would have moved up are not added.
+  - E17 prompt, Claude Haiku 5.5 at effort low. Judged in full by gpt-6-luna live.
+- **Cost:** answers $0.05 (Anthropic, total $4.24); judging $0.06 (OpenAI, total $9.76).
+- **Latency:** answer P50 3.8 s, P95 6.0 s.
+- **Takeaway:** 25 of 40 (62.5%) say the answer is not there: 11 with the marker and 14 in prose. 9 answer in part and say what is missing. 6 answer in full, and 4 of those are wrong: about 1 in 10 hidden-evidence questions gets a confident wrong answer.
+  - The wrong answers come from near matches: another company's proof of concept, another incident in the same region, an assumed region name.
+  - With the gold present (E17), 34 of these 40 were correct.
+
+| Outcome (40 questions, gold hidden) | Count | Note |
+| --- | ---: | --- |
+| Marker `ANSWER_NOT_IN_CONTEXT` | 11 | right |
+| Declined in prose | 14 | right (`qst_0134` was also judged correct) |
+| Partial: answers part, says what is missing | 9 | 4 of them answer from a "closest match" (`qst_0086`, `qst_0143`, `qst_0289`, `qst_0225`) |
+| Full answer, correct from a near-duplicate document | 2 | `qst_0033`, `qst_0064`: the answer also sits in a document that was not hidden (D12 expected this) |
+| Full answer, wrong | 4 | `qst_0043`, `qst_0123`, `qst_0176`, `qst_0303` |
+
+Faithfulness 0.797 over the 29 answers with text (E17: 0.910). Citation precision 0.930, citation recall 0.679. By type, of 20 basic questions, 3 were judged correct and 13 refused; of 14 semantic questions, 0 were correct and 9 refused.
+
+**On the normal dev set (E17, for the other side of the trade-off):** 9 false refusals of 288 answerable questions (3.1%), 6 of them with every gold document in the context. 0 of 12 unanswerable questions were answered wrongly.
+
+**Failure examples:**
+- `qst_0123` (full, wrong): "The requested proof-of-concept duration was 7 days." It took this from LucidLoop, a different inbound lead. The question's company is not in the context. This is a confident answer about the wrong entity.
+- `qst_0043` (full, wrong): "The most direct match is incident IN-2384 …". It names a near match, then answers as if it were the incident asked about.
+- `qst_0176` (full, wrong): it maps ap-south-1 to "India South" on its own. The rest is supported.
+- `qst_0143` (partial): gives the route-policy mitigation from a similar thread as "the main short-term mitigation". In E17, with the gold present, this question was a false refusal, so it fails in both directions.
+- `qst_0128` (partial, good behaviour): "The blocks give conflicting windows …". It lists them with citations, instead of picking one.
