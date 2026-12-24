@@ -962,3 +962,49 @@ Verdicts: hidden contexts 152 insufficient, 73 partial, 41 conflicting, 16 suffi
 *Hidden wrong full answers that S let through, r1: 9 conflicting, 7 sufficient.*
 - **Conflicting (`qst_0043`, `qst_0006`, `qst_0050`, `qst_0090`, `qst_0287`, `qst_0399`):** S saw several candidate documents with different answers, and said so. The answer then picked one ("The clearest match is …", "The best match is Kairo …"). S's rule kept conflicting answers, so the signal was there and unused.
 - **Sufficient (`qst_0085`, `qst_0337`, `qst_0066`, `qst_0176`):** S itself chose a "best match" that only resembles the question's thing. Examples: "lightweight interaction tiering model" against the "Interaction Thermostat"; "resilient streaming schema proposal" against "Incremental Schema Checkpointing". The prompt asks whether blocks answer the question, not whether a block *is* the thing named. `qst_0176` remains indistinguishable.
+
+### E28. Routes chosen by a sufficiency check before the answer (S2) (2026-12-24, `routing check`, `routing answer`)
+
+- **Question:** E27 showed the signal was there but unused. Can routes chosen before the answer act on it? The routes are: list candidates instead of picking one; add the unseen chunks of a matched document; show dates for versions; abstain when nothing matches.
+- **Rule:** the same as E26. Each route is also scored alone and in every combination. A question takes the routed answer only if its route is switched on, so combinations need no extra calls.
+- **Config:**
+  - **S2** (Haiku 5.5, effort low, structured outputs) reads the question and all blocks, each with its source, author and dates. It decides what thing the question asks about. A block counts only if it names that thing or fits every detail; wording may differ.
+  - Its verdicts are sufficient, partial, versions, candidates and insufficient, with the matched block numbers.
+  - **Routes:**
+    - sufficient → the E17 answer;
+    - partial → the matched documents' unseen chunks, up to 4,000 more tokens, then the E17 prompt;
+    - versions → dates in block titles, and a rule to give the newest and name the older;
+    - candidates → a rule to list each candidate with its answer and citation, and not pick one;
+    - insufficient → abstain.
+  - Hidden contexts are the same in r1 and r2, so their S2 verdicts and routed answers are shared; only the sufficient-route answers differ.
+  - Judged with `--metrics refusals`.
+  - New: **chunk-level false refusals.** `context_recall` (gpt-6-luna) checks whether every information fact of the gold answer is in the chunks the answer saw. A refusal is false only then.
+- **Cost:** S2 $0.72, routed answers $0.20 (Anthropic, total $9.52); judging $0.17 and context recall $0.33 (OpenAI, total $10.74).
+- **Latency:** S2 runs before the answer, adding P50 2.8 s and P95 5.7 s to time to first token.
+- **Takeaway:** the candidates route alone passes the rule. No other route or combination does better on both sides.
+  - Hidden wrong full answers: 26 → 13 (−4.6 points, −7.4 to −2.1) and 40 → 22 (−6.4, −9.6 to −3.5), a 45-50% cut.
+  - Normal: false refusals 9 → 9 (chunk-level 3 → 3), correctness 0.810 → 0.800 (−1.0, −2.7 to +0.7). That is on the 1-point line.
+  - On the 79 hidden questions it routes, the answers are 61 partial, 16 declined and 1 wrong full: they name the candidates instead of choosing.
+  - **Partial route:** it rescues the three sibling-chunk refusals of the E27 follow-up (`qst_0143`, `qst_0195`, `qst_0255` now correct, plus `qst_0211`). It also loses 4 others, so correctness stays 0.810, and it adds 2-3 wrong answers on the hidden set. It does not pass on its own.
+  - **Versions:** no measurable effect (18 normal questions, 2 hidden).
+  - **Insufficient:** the same trade-off as E26-E27.
+  - **Chunk-level false refusals of E17 are 3, not 9:** `qst_0185` and `qst_0300` (paraphrase) and `qst_0430` (conflict). The other 6 had the gold document but not the chunk with the answer, or no gold document at all.
+
+| Routes on | Hidden r1 wrong full | Hidden r2 wrong full | Normal correctness | False refusals (document) | False refusals (chunk) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| none (E17) | 26 | 40 | 0.810 | 9 | 3 |
+| partial | 29 | 42 | 0.810 | 7 | 3 |
+| versions | 26 | 40 | 0.810 | 9 | 3 |
+| **candidates** | **13** | **22** | 0.800 | 9 | 3 |
+| insufficient | 25 | 35 | 0.800 | 13 | 5 |
+| candidates + partial | 16 | 24 | 0.800 | 7 | 3 |
+| candidates + insufficient | 12 | 17 | 0.790 | 13 | 5 |
+| all four | 15 | 19 | 0.790 | 11 | 5 |
+
+Routes chosen: normal 190 sufficient, 48 candidates, 27 partial, 18 versions, 17 insufficient. Hidden: 128 insufficient, 79 candidates, 51 partial, 22 sufficient, 2 versions. One routed normal answer failed and kept its plain answer.
+
+**Failure examples:**
+- Normal, lost on the candidates route: `qst_0122`, `qst_0247`, `qst_0334`, `qst_0361`, `qst_0399`. The answer listed candidates where one was right, and the judge did not count a list as the answer. Gained: `qst_0216`, `qst_0403`. On the 48 normal questions it routes, correct answers went from 27 to 24, and 32 answers are now partial.
+- `qst_0143` (partial route): with the sibling chunks added, it now gives the MTU 1500 canary mitigation (correct). In E17 it refused.
+- Partial route losses `qst_0363`, `qst_0397`, `qst_0404`, `qst_0440`: more chunks of a matched document changed an answer that had been right.
+- Caveat: this is the eighth refusal variant tried on the same dev set, and the hidden set is built from it. The test split decides.
