@@ -41,6 +41,7 @@ from enterprise_qa.spend import Ledger
 
 VERDICTS = ("supported", "partial", "unsupported", "no_claim")
 SECOND_CALL_MAX_TOKENS = 4_000
+ATTACH_MAX_TOKENS = 8_000  # 15 of 290 answers, with 21 to 58 citations, passed 4,000 (E21)
 
 VERIFY_PROMPT = """\
 You check an answer against its sources. The message holds numbered context blocks, then the
@@ -137,11 +138,16 @@ def cited_blocks(answer: Answer) -> tuple[str, str]:
 
 
 def schema_request(
-    model: str, effort: str, system: str, schema: dict[str, Any], content: str
+    model: str,
+    effort: str,
+    system: str,
+    schema: dict[str, Any],
+    content: str,
+    max_tokens: int = SECOND_CALL_MAX_TOKENS,
 ) -> dict[str, Any]:
     return {
         "model": model,
-        "max_tokens": SECOND_CALL_MAX_TOKENS,
+        "max_tokens": max_tokens,
         "thinking": {"type": "adaptive"},
         "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": schema}},
         "system": system,
@@ -308,7 +314,7 @@ class Quotes(CallRow):
 def attach_request(answer: Answer, model: str, effort: str) -> dict[str, Any]:
     blocks, lines = cited_blocks(answer)
     content = f"{blocks}\n\nSentences:\n{lines}"
-    return schema_request(model, effort, ATTACH_PROMPT, ATTACH_SCHEMA, content)
+    return schema_request(model, effort, ATTACH_PROMPT, ATTACH_SCHEMA, content, ATTACH_MAX_TOKENS)
 
 
 def read_quotes(reply: str) -> list[FoundQuote]:
@@ -439,9 +445,10 @@ def main() -> None:
 
         def attach(answer: Answer) -> Answer:
             row = found.get(answer.question_id)
-            if row is None or row.error:
+            if not answer.sentences:
                 return answer
-            return attach_quotes(answer, row.quotes)
+            # A failed call finds no quotes, so none of its citations would show a snippet.
+            return attach_quotes(answer, row.quotes if row and not row.error else [])
 
         write_variant(args.answers, "attach", attach)
     else:

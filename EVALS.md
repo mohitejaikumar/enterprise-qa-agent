@@ -713,3 +713,47 @@ B2-medium rows are over 297 answers; correctness and completeness in the table c
 - `qst_0121` (B3, unsupported claim): ties a Nov 24 delivery date to the Temporis plan, though the documents state it for a different plan. This is the over-inference the new rule allows.
 - `qst_0014` (B3, unsupported claim): "Priya Raman said the rollback was manual"; in the source, Jake said it.
 - `qst_0239` (B3, new loss vs E17, semantic): omits the SAML SSO documentation and KMS notes that E17 listed. The answer is still short.
+
+### E21. Gate F: quotes found after the answer (D) (2026-12-24, `bb1e458`, `citing attach`)
+
+- **Question:** can a second call attach word-for-word quotes to E17's answers, so the app shows exact snippets while the answer text, and so correctness, stays E17's?
+- **Rule set before the run:** choose A+D if at least 90% of cited sentences get a passing quote for every chunk they cite. Otherwise choose A1 (E17 plus a fuzzy highlight).
+- **Config:**
+  - E17's 300 dev answers, unchanged.
+  - For each of the 290 answers with sentences, Claude Haiku 5.5 (effort low, adaptive thinking, structured outputs) sees only the cited blocks, under their context numbers, and the sentences with the blocks they cite. It returns `(sentence, block, quote)` rows, using the same check as B: non-empty and word for word in the chunk text.
+  - A cited chunk with no passing quote keeps its citation but gets an empty quote, so the judge fails it. A failed call counts as no quotes at all.
+  - `max_tokens` was 4,000 at first. 15 answers with 21 to 58 citations ran out, so it was raised to 8,000. After two retries, 2 answers (`qst_0440` with 56 cited sentences, `qst_0447` with 44) still ran out.
+  - Judged with `judge run --metrics citations` (gpt-6-luna live). The text is identical to E17, so correctness and completeness are E17's.
+- **Cost:** second call $0.27 with retries (Anthropic, total now $4.20); judging $0.06 (OpenAI, total now $9.70; most sentence verdicts were cached from E17).
+- **Latency of the second call:** P50 1.9 s, P95 13.3 s, P99 18.1 s. The tail is the long answers; median output was 328 tokens.
+- **Takeaway:** the rule passes, narrowly. 90.2% of cited sentences get a passing quote for every chunk they cite, and 92.4% for at least one. Excluding the 2 truncated answers, the figure is 95.3%.
+  - Correctness stays 0.810 by construction, unlike every B variant (−2 to −4 points).
+  - Under the judge's strict rule, citation precision falls from 0.977 to 0.906 and citation recall from 0.812 to 0.754, because a citation without a passing quote now fails. Without the 2 truncated answers, the figures are 0.942 and 0.796.
+  - A missing quote is not a check: only 9% of the sentences D left unquoted were judged unsupported (the C verifier: 21%). D shows evidence; it does not find errors.
+
+| Run | Correctness | Completeness | Faithfulness | Citation precision | Citation recall | Sentences with every citation quoted | Added P95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E17, prompt only (no quotes) | **0.810** | **0.761** | 0.910 | 0.977* | 0.812* | – | – |
+| A+D, quotes found afterwards | **0.810** | **0.761** | 0.910 | 0.906 | 0.754 | 0.902 | 13.3 s (after the answer) |
+| A+D without the 2 truncated answers (288) | – | – | 0.908 | 0.942 | 0.796 | 0.953 | – |
+| B2-medium (E20) | 0.790 | 0.737 | **0.943** | 0.980 | 0.931 | (written with the answer) | 18.7 s answer P95 |
+
+*E17 citations have no quotes, so only the chunk is checked.
+
+By question type (citation precision / citation recall): basic 0.965 / 0.804 (104); semantic 0.903 / 0.751 (72); intra_document_reasoning 0.969 / 0.821 (24); project_related 0.945 / 0.816 (24); constrained 0.944 / 0.766 (18); completeness 0.720 / 0.482 (11; it contains `qst_0440`); conflicting_info 0.967 / 0.776 (12); miscellaneous 1.000 / 0.842 (12); high_level 0.926 / 0.921 (6); info_not_found 0.826 / 0.739 (7).
+
+**Other details:**
+- Of 2,287 cited (sentence, chunk) pairs, 91.1% have a passing quote.
+- 49 quotes are not word for word in the chunk:
+  - 10 differ only in case or spacing;
+  - 7 quote the block's `Title:` line, which is not part of the chunk text;
+  - 32 are paraphrases.
+  - A case- and space-insensitive match lifts the sentence figure only from 0.902 to 0.908.
+- Excluding the truncated answers, 61 citations got no quote. By E17's verdict on that pair: 24 no_claim, 12 none, 16 partial, 8 full. Most are sentences with nothing to quote, such as "the blocks do not say X".
+
+**Failure examples:**
+- `qst_0440` and `qst_0447` (completeness): answers of 76 and 59 sentences ran out of 8,000 tokens, so none of their citations has a snippet. In the app, this calls for splitting the sentences across parallel calls, which would also cut the 13 s tail.
+- `qst_0038` (basic, bad citation): the quote is the block's title line ("Title: ChatPlay onboarding sandbox demo …"), which fails the check against the chunk text.
+- `qst_0076` (basic): "Only those provisioned after …" where the chunk has "only those …". This is a case-only miss.
+- `qst_0240` (paraphrase): "causes brief unmetered bursts" is not in the chunk. The quote rewrites the passage.
+- `qst_0183` S10: "The blocks do not explicitly map each recommendation … so that mapping is not specified." No quote, correctly, since an absence has no passage. It is still counted against the 90% figure.
