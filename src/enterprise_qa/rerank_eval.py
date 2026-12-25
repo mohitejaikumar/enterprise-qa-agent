@@ -199,10 +199,7 @@ class VoyageReranker:
         self.client = httpx.Client(headers={"Authorization": f"Bearer {key}"}, timeout=60)
 
     def used(self) -> int:
-        path = self.ledger.path
-        lines = path.read_text().splitlines() if path.exists() else []
-        entries = (json.loads(line) for line in lines if line)
-        return sum(e["input_tokens"] for e in entries if e["model"] == self.model)
+        return self.ledger.input_tokens(self.model)
 
     def usd(self, tokens: int) -> float:
         return self.price.usd(max(0, self.used() + tokens - self.FREE_TOKENS), 0)

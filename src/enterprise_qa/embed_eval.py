@@ -149,10 +149,7 @@ class VoyageEmbedder:
         self.client = httpx.Client(headers={"Authorization": f"Bearer {key}"}, timeout=120)
 
     def used(self) -> int:
-        path = self.ledger.path
-        lines = path.read_text().splitlines() if path.exists() else []
-        entries = (json.loads(line) for line in lines if line)
-        return sum(e["input_tokens"] for e in entries if e["model"] == self.model.name)
+        return self.ledger.input_tokens(self.model.name)
 
     def usd(self, tokens: int) -> float:
         paid = max(0, self.used() + tokens - self.FREE_TOKENS)

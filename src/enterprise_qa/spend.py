@@ -4,6 +4,8 @@ Usage: check(provider, worst_case_usd) before a paid call, record(...) after it.
 """
 
 import json
+import threading
+from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -13,15 +15,45 @@ class SpendCapExceeded(RuntimeError):
 
 
 class Ledger:
+    """Totals are kept up to date by reading only the lines added since the last read, so a
+    check costs microseconds instead of a scan of the whole file. Other processes may append
+    to the same file; their lines are read too."""
+
     def __init__(self, path: Path, caps_usd: dict[str, float]) -> None:
         self.path = path
         self.caps_usd = caps_usd
+        self._offset = 0
+        self._usd: defaultdict[str, float] = defaultdict(float)  # by provider
+        self._tokens: defaultdict[str, int] = defaultdict(int)  # input tokens by model
+        self._lock = threading.Lock()
+
+    def _refresh(self) -> None:
+        with self._lock:
+            if not self.path.exists() or self.path.stat().st_size < self._offset:
+                self._offset = 0  # gone or cut short: count again (the ledger is append-only)
+                self._usd.clear()
+                self._tokens.clear()
+            if not self.path.exists():
+                return
+            with self.path.open("rb") as f:
+                f.seek(self._offset)
+                data = f.read()
+            end = data.rfind(b"\n") + 1  # a line still being written is read next time
+            for line in data[:end].splitlines():
+                if line.strip():
+                    entry = json.loads(line)
+                    self._usd[entry["provider"]] += entry["usd"]
+                    self._tokens[entry["model"]] += entry["input_tokens"]
+            self._offset += end
 
     def spent(self, provider: str) -> float:
-        if not self.path.exists():
-            return 0.0
-        entries = (json.loads(line) for line in self.path.read_text().splitlines() if line)
-        return sum(e["usd"] for e in entries if e["provider"] == provider)
+        self._refresh()
+        return self._usd[provider]
+
+    def input_tokens(self, model: str) -> int:
+        """Input tokens recorded for one model, which counts free-tier use."""
+        self._refresh()
+        return self._tokens[model]
 
     def check(self, provider: str, worst_case_usd: float) -> None:
         if provider not in self.caps_usd:

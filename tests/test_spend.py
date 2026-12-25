@@ -35,3 +35,22 @@ def test_provider_without_a_cap_is_refused(ledger):
 def test_negative_spend_is_rejected(ledger):
     with pytest.raises(ValueError):
         spend(ledger, "openai", -1)
+
+
+def test_totals_follow_lines_appended_by_another_writer(ledger):
+    spend(ledger, "openai", 0.25)
+    assert ledger.spent("openai") == pytest.approx(0.25)
+    other = Ledger(ledger.path, ledger.caps_usd)
+    other.record(provider="openai", model="m", run="r", input_tokens=7, output_tokens=1, usd=0.5)
+    assert ledger.spent("openai") == pytest.approx(0.75)
+    assert ledger.input_tokens("m") == 8
+
+
+def test_a_line_still_being_written_is_counted_once_complete(ledger):
+    spend(ledger, "openai", 0.25)
+    with ledger.path.open("a") as f:
+        f.write('{"provider": "openai", "model": "m", "usd": 0.5,')
+    assert ledger.spent("openai") == pytest.approx(0.25)
+    with ledger.path.open("a") as f:
+        f.write(' "input_tokens": 1}\n')
+    assert ledger.spent("openai") == pytest.approx(0.75)
