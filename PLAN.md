@@ -48,7 +48,7 @@
 
 ## Phase 4: Deploy and measure latency
 - [x] Full-corpus gate (D26): the owner chose to deploy the 50K subset with the gap stated, with no full run (2026-12-25)
-- [ ] FastAPI backend, web UI with clickable citations, streaming; snippets arrive after the answer (D27), long answers split across parallel quote calls
+- [x] FastAPI backend, web UI with clickable citations, streaming; snippets arrive after the answer (D27), long answers split across parallel quote calls (`pipeline.py`, `server.py`, `web/index.html`). Smoke run, 3 dev questions: first token P50 8.0 s, answer 9.0 s, end to end 11.1 s, $0.003 each
 - [ ] Load test: P50/P95/P99 per stage and time to first token
 - [ ] **Gate G:** latency budget. Choose a host
 - [ ] Permissions: build a demo or write it up (open)

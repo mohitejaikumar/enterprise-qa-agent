@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.22.0",
     "duckdb>=2.0.1",
+    "fastapi>=0.168.4",
     "httpx>=0.29.0",
     "openai>=3.73.0",
     "opensearch-py>=3.2.0",
@@ -14,6 +15,7 @@ dependencies = [
     "pydantic>=2.14.4",
     "python-dotenv>=1.2.4",
     "tqdm>=4.70.2",
+    "uvicorn>=0.58.0",
 ]
 
 [build-system]
@@ -39,4 +41,7 @@ dev = [
 ]
 embeddings = [
     "sentence-transformers>=6.3.0",
+]
+load = [
+    "locust>=2.48.0",
 ]

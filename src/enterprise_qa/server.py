@@ -1,0 +1,104 @@
+"""The web app: the pipeline behind a streaming API, and the page that shows its answers.
+
+    uv run uvicorn enterprise_qa.server:app --port 8000      # then open http://127.0.0.1:8000
+
+    POST /api/ask           {"question": str, "tag": str} -> server-sent events (events.py)
+    GET  /api/examples      example questions from the dev split, one per question type
+    GET  /api/doc/{doc_id}  a whole document, chunk by chunk, for "open full document"
+    GET  /api/health        whether the indices and chunks are loaded
+    GET  /                  web/index.html
+
+Startup loads the chunks and connects to OpenSearch, Anthropic and Voyage (Pipeline.load);
+it takes about a minute. The pipeline is synchronous, so FastAPI runs each stream in its
+thread pool.
+"""
+
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+from pydantic import BaseModel, Field
+
+from enterprise_qa.config import ROOT
+from enterprise_qa.data import load_questions
+from enterprise_qa.eval_sets import load_split
+from enterprise_qa.pipeline import Pipeline
+
+PAGE = ROOT / "web" / "index.html"
+EXAMPLE_TYPES = ("basic", "semantic", "project_related", "constrained", "conflicting_info",
+                 "completeness", "info_not_found")  # fmt: skip
+
+
+class Ask(BaseModel):
+    question: str = Field(min_length=3, max_length=1_000)
+    tag: str = Field(default="", max_length=40)
+
+
+def examples() -> list[str]:
+    """The first dev question of each type, so the page shows the range the eval covers."""
+    dev = set(load_split()["dev"])
+    first: dict[str, str] = {}
+    for q in load_questions():
+        if q.question_id in dev and q.question_type in EXAMPLE_TYPES:
+            first.setdefault(q.question_type, q.question)
+    return [first[t] for t in EXAMPLE_TYPES if t in first]
+
+
+state: dict[str, Any] = {}
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    pipeline = Pipeline.load()
+    by_doc: dict[str, list[str]] = {}
+    for chunk_id, chunk in pipeline.chunks.items():
+        by_doc.setdefault(chunk.doc_id, []).append(chunk_id)
+    for ids in by_doc.values():
+        ids.sort(key=lambda c: int(c.rsplit("#", 1)[1]))
+    state.update(pipeline=pipeline, by_doc=by_doc, examples=examples())
+    yield
+    state.clear()
+
+
+app = FastAPI(title="Enterprise search with citations", lifespan=lifespan)
+
+
+@app.post("/api/ask", response_class=EventSourceResponse)
+def ask(body: Ask) -> Iterator[ServerSentEvent]:
+    pipeline: Pipeline = state["pipeline"]
+    for event in pipeline.ask(body.question.strip(), body.tag):
+        yield ServerSentEvent(event=event.kind, data=event)
+
+
+@app.get("/api/examples")
+def get_examples() -> dict[str, list[str]]:
+    return {"questions": state["examples"]}
+
+
+@app.get("/api/doc/{doc_id}")
+def get_doc(doc_id: str) -> dict[str, Any]:
+    ids = state["by_doc"].get(doc_id)
+    if not ids:
+        raise HTTPException(404, f"no document {doc_id}")
+    pipeline: Pipeline = state["pipeline"]
+    chunks = [pipeline.chunks[c] for c in ids]
+    return {
+        "doc_id": doc_id,
+        "title": chunks[0].title,
+        "header": pipeline.heads.get(doc_id, ""),
+        "chunks": [{"chunk_id": c.chunk_id, "text": c.text} for c in chunks],
+    }
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    pipeline: Pipeline | None = state.get("pipeline")
+    return {"ok": pipeline is not None, "chunks": len(pipeline.chunks) if pipeline else 0}
+
+
+@app.get("/")
+def page() -> FileResponse:
+    return FileResponse(PAGE)

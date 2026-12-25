@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enterprise QA</title>
+<style>
+:root {
+  --bg: #f7f7f8; --surface: #ffffff; --text: #1d1d20; --muted: #6b6b73; --line: #e3e3e7;
+  --accent: #2f5fd0; --accent-soft: #e6edfb; --mark: #fff1a8; --danger: #b42318; --danger-soft: #fdecea;
+  --ok: #1f7a4d; --chip-off: #d9d9de; --shadow: 0 8px 30px rgba(0,0,0,.12);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141416; --surface: #1c1c1f; --text: #e8e8ea; --muted: #9a9aa3; --line: #2e2e33;
+    --accent: #7aa2ff; --accent-soft: #23304d; --mark: #5c4d12; --danger: #ff8a80; --danger-soft: #3a1f1e;
+    --ok: #6fd3a0; --chip-off: #3a3a40; --shadow: 0 8px 30px rgba(0,0,0,.5);
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.55;
+  font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 32px 20px 80px; }
+header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 20px; }
+h1 { font-size: 20px; font-weight: 600; margin: 0; }
+.health { font-size: 12px; color: var(--muted); }
+.health.bad { color: var(--danger); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+form { display: flex; gap: 8px; }
+input[type=text] { flex: 1; padding: 11px 14px; font: inherit; color: inherit; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 10px; }
+input[type=text]:focus-visible { outline-offset: 0; border-color: var(--accent); }
+button { font: inherit; cursor: pointer; }
+.primary { padding: 0 18px; border: 0; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .primary { color: #10131a; } }
+.primary:disabled { opacity: .6; cursor: default; }
+.examples { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+.example { border: 1px solid var(--line); background: var(--surface); color: var(--muted); border-radius: 999px;
+  padding: 4px 12px; font-size: 13px; text-align: left; }
+.example:hover { color: var(--text); border-color: var(--muted); }
+#result { margin-top: 28px; }
+.status { list-style: none; padding: 0; margin: 0 0 14px; font-size: 13px; color: var(--muted); }
+.status li { display: flex; gap: 8px; align-items: center; padding: 1px 0; }
+.status .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--chip-off); flex: none; }
+.status .running .dot { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.status .ok .dot { background: var(--ok); }
+.status .failed { color: var(--danger); } .status .failed .dot { background: var(--danger); }
+@keyframes pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .status .running .dot { animation: none; } }
+.timings { font-size: 12px; color: var(--muted); margin: 10px 0 0; font-variant-numeric: tabular-nums; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+.notice { background: var(--accent-soft); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
+.notice strong { display: block; }
+.abstain { color: var(--muted); font-style: italic; margin: 0; }
+.abstain.partial { font-size: 13px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.error { background: var(--danger-soft); color: var(--danger); border-radius: 10px; padding: 10px 14px; margin: 12px 0; font-size: 14px; }
+.answer p { margin: 0 0 .8em; } .answer p:last-child { margin-bottom: 0; }
+.answer ul, .answer ol { margin: 0 0 .8em; padding-left: 1.3em; }
+.answer li { margin: .2em 0; }
+.stream { white-space: pre-wrap; }
+.cite { display: inline-block; min-width: 1.5em; padding: 0 5px; margin-left: 2px; font-size: 11px; line-height: 1.6;
+  vertical-align: 2px; border-radius: 6px; border: 0; background: var(--accent-soft); color: var(--accent);
+  font-weight: 600; text-align: center; }
+.cite:hover { background: var(--accent); color: var(--surface); }
+.cite.off { background: var(--chip-off); color: var(--muted); cursor: default; }
+.cite.active { background: var(--accent); color: var(--surface); }
+details.sources { margin-top: 16px; }
+details.sources summary { cursor: pointer; font-size: 14px; font-weight: 600; color: var(--muted); padding: 4px 0; }
+.srclist { list-style: none; padding: 0; margin: 8px 0 0; }
+.srclist button { display: flex; gap: 10px; width: 100%; text-align: left; background: none; border: 0;
+  border-bottom: 1px solid var(--line); padding: 8px 4px; color: inherit; }
+.srclist button:hover { background: var(--accent-soft); }
+.srclist .num { color: var(--accent); font-weight: 600; min-width: 1.6em; font-variant-numeric: tabular-nums; }
+.title { font-weight: 600; }
+.meta { font-size: 12px; color: var(--muted); }
+#panel { position: fixed; z-index: 10; background: var(--surface); box-shadow: var(--shadow); display: flex; flex-direction: column;
+  top: 0; right: 0; bottom: 0; width: min(460px, 100vw); border-left: 1px solid var(--line); }
+#panel[hidden] { display: none; }
+@media (max-width: 900px) {
+  #panel { top: auto; left: 0; width: auto; max-height: 72vh; border-left: 0; border-top: 1px solid var(--line);
+    border-radius: 14px 14px 0 0; }
+}
+@media (min-width: 901px) {
+  body.panel-open main { margin-right: 460px; margin-left: max(0px, calc((100vw - 460px - 760px) / 2)); }
+}
+.phead { display: flex; gap: 10px; align-items: flex-start; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
+.phead > div { flex: 1; min-width: 0; }
+.close, .linkbtn { background: none; border: 0; color: var(--muted); padding: 2px 6px; border-radius: 6px; }
+.close { font-size: 20px; line-height: 1; } .close:hover { color: var(--text); }
+.linkbtn { color: var(--accent); padding: 0; font-size: 13px; text-decoration: underline; }
+.pbody { overflow: auto; padding: 14px 18px 24px; }
+.ptext { white-space: pre-wrap; font-size: 14px; }
+mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 1px; }
+.note { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+.chunk { padding: 8px 10px; margin: 0 -10px 6px; border-radius: 8px; white-space: pre-wrap; font-size: 14px; }
+.chunk.cited { background: var(--accent-soft); }
+.docheader { white-space: pre-wrap; font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.plinks { display: flex; gap: 14px; margin-top: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Enterprise QA</h1><span id="health" class="health" aria-live="polite"></span></header>
+  <form id="ask" autocomplete="off">
+    <label for="q" class="sr-only">Question</label>
+    <input id="q" type="text" placeholder="Ask about Slack, Jira, Confluence, Gmail, GitHub…" required>
+    <button id="go" class="primary" type="submit">Ask</button>
+  </form>
+  <div id="examples" class="examples" aria-label="Example questions"></div>
+  <section id="result" aria-live="polite"></section>
+</main>
+<aside id="panel" role="dialog" aria-labelledby="ptitle" hidden>
+  <div class="phead">
+    <div>
+      <div id="ptitle" class="title"></div>
+      <div id="pmeta" class="meta"></div>
+      <div class="plinks" id="plinks"></div>
+    </div>
+    <button class="close" id="pclose" type="button" aria-label="Close panel">&times;</button>
+  </div>
+  <div class="pbody" id="pbody" tabindex="-1"></div>
+</aside>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+// Builds an element; children may be strings (escaped as text nodes), nodes, arrays or null.
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  const add = (c) => { if (c == null || c === false) return; if (Array.isArray(c)) c.forEach(add);
+    else e.append(c instanceof Node ? c : document.createTextNode(String(c))); };
+  kids.forEach(add);
+  return e;
+}
+
+let S = null;          // state of the current request
+let controller = null; // aborts the previous request when a new one starts
+let panelCtx = null;   // {n, sentence, view: "block"|"doc", doc}
+let lastFocus = null;
+
+function newState(question) {
+  return { question, blocks: new Map(), route: null, raw: "", answer: null, quotes: null,
+    done: null, errors: [], stages: {}, rafPending: false };
+}
+
+// ---------- citation markers ----------
+const MARKER = /\[(\s*\d+\s*(?:[,\-\u2013]\s*\d+\s*)*)\]/g;
+function expandMarker(body) {
+  const out = [];
+  for (const part of body.split(",")) {
+    const m = part.trim().match(/^(\d+)\s*[-\u2013]\s*(\d+)$/);
+    if (m) { const a = +m[1], b = +m[2]; for (let i = a; i <= b && i - a < 50; i++) out.push(i); }
+    else if (part.trim()) out.push(+part.trim());
+  }
+  return out;
+}
+function chip(n, sentence) {
+  const known = n > 0 && S && S.blocks.has(n);
+  if (!known) return el("span", { class: "cite off", title: n > 0 ? "Block " + n + " was not shown" : "Unknown block" }, n > 0 ? String(n) : "?");
+  const b = S.blocks.get(n);
+  return el("button", { type: "button", class: "cite", "data-n": n, "aria-label": "Source " + n + ": " + b.title,
+    title: b.title, onclick: (ev) => openBlock(n, sentence, ev.currentTarget) }, String(n));
+}
+// Renders streamed text with markers as chips; hides a marker still being typed at the end.
+function renderMarked(text) {
+  const frag = document.createDocumentFragment();
+  text = text.replace(/\[[\d,\s\-\u2013]*$/, "");
+  let last = 0, m;
+  MARKER.lastIndex = 0;
+  while ((m = MARKER.exec(text))) {
+    frag.append(text.slice(last, m.index));
+    for (const n of expandMarker(m[1])) frag.append(chip(n, null));
+    last = m.index + m[0].length;
+  }
+  frag.append(text.slice(last));
+  return frag;
+}
+
+// ---------- rendering ----------
+const STAGE_ORDER = ["retrieve", "s2", "answer", "quotes"];
+function setStage(name, state, label) { S.stages[name] = { state, label }; render(); }
+
+function renderSentences(sentences) {
+  const root = el("div", { class: "answer" });
+  const BULLET = /^\s*(?:[-*\u2022]|\d+[.)])\s+/;
+  let para = null, list = null;
+  sentences.forEach((s, i) => {
+    const isBullet = BULLET.test(s.text);
+    const body = [s.text.replace(BULLET, "").trim(), ...s.blocks.map((n) => chip(n, i))];
+    if (isBullet) {
+      para = null;
+      if (!list) { list = el(/^\s*\d/.test(s.text) ? "ol" : "ul"); root.append(list); }
+      list.append(el("li", null, body));
+    } else {
+      list = null;
+      if (!para || /^\s*\n/.test(s.text)) { para = el("p"); root.append(para); }
+      else para.append(" ");
+      para.append(...body);
+    }
+  });
+  return root;
+}
+
+function fmtS(ms) { return ms == null ? null : (ms / 1000).toFixed(1) + " s"; }
+function timingLine(d) {
+  const parts = [];
+  if (d.ttft_ms != null) parts.push("first token " + fmtS(d.ttft_ms));
+  if (d.answer_ms != null) parts.push("answer " + fmtS(d.answer_ms));
+  parts.push("total " + fmtS(d.total_ms));
+  parts.push("$" + (d.usd || 0).toFixed(d.usd >= 0.1 ? 2 : 4));
+  const stageMs = Object.entries(d.ms || {}).map(([k, v]) => k + " " + Math.round(v) + " ms").join(", ");
+  return el("p", { class: "timings", title: stageMs || null }, parts.join(" \u00b7 "));
+}
+
+function blockMeta(b) {
+  const bits = [b.source, b.author, b.date].filter(Boolean);
+  if (b.updated && b.updated !== b.date) bits.push("updated " + b.updated);
+  return bits.join(" \u00b7 ");
+}
+
+function render() {
+  if (!S) return;
+  const out = $("result");
+  const nodes = [];
+  const stages = STAGE_ORDER.filter((k) => S.stages[k]).map((k) =>
+    el("li", { class: S.stages[k].state }, el("span", { class: "dot", "aria-hidden": "true" }), S.stages[k].label));
+  nodes.push(el("ul", { class: "status" }, stages));
+
+  for (const e of S.errors) nodes.push(el("div", { class: "error", role: "alert" },
+    el("strong", null, "Error in " + e.stage + ": "), e.message));
+
+  const card = [];
+  if (S.route && S.route.style === "candidates") {
+    card.push(el("div", { class: "notice" },
+      el("strong", null, "Several different things match this question"),
+      "The answer lists the candidates instead of picking one.",
+      S.route.note ? el("div", { class: "meta" }, S.route.note) : null));
+  }
+  if (S.answer && !S.answer.sentences.length) {
+    card.push(el("p", { class: "abstain" }, S.answer.abstained
+      ? "The documents found do not answer this question." : "The answer came back empty."));
+  } else if (S.answer) {
+    card.push(renderSentences(S.answer.sentences));
+    // Abstained with sentences: a partial answer; the documents do not hold the rest.
+    if (S.answer.abstained) card.push(el("p", { class: "abstain partial" }, "The documents found do not hold the rest of the answer."));
+  } else if (S.raw) {
+    card.push(el("div", { class: "answer stream" }, renderMarked(S.raw)));
+  }
+  if (card.length) nodes.push(el("div", { class: "card" }, card));
+
+  if (S.done) nodes.push(timingLine(S.done));
+
+  if (S.blocks.size) {
+    const items = [...S.blocks.values()].map((b) => el("li", null,
+      el("button", { type: "button", onclick: (ev) => openBlock(b.n, null, ev.currentTarget) },
+        el("span", { class: "num" }, String(b.n)),
+        el("span", null, el("div", { class: "title" }, b.title || b.doc_id), el("div", { class: "meta" }, blockMeta(b))))));
+    const det = el("details", { class: "sources" }, el("summary", null, "Sources (" + S.blocks.size + ")"), el("ol", { class: "srclist" }, items));
+    const prev = out.querySelector("details.sources");
+    if (prev && prev.open) det.open = true;
+    nodes.push(det);
+  }
+  // Re-rendering replaces the nodes, so keep keyboard focus on the same control.
+  const focusables = () => [...out.querySelectorAll("button, summary")];
+  const fi = focusables().indexOf(document.activeElement);
+  out.replaceChildren(...nodes);
+  if (fi >= 0) { const f = focusables()[fi]; if (f) f.focus({ preventScroll: true }); }
+  if (panelCtx) markActive();
+}
+function scheduleRender() {
+  if (S.rafPending) return;
+  S.rafPending = true;
+  requestAnimationFrame(() => { if (S) { S.rafPending = false; render(); } });
+}
+
+// ---------- side panel ----------
+function quotesFor(n, sentence) {
+  if (!S.quotes) return null;
+  return S.quotes.filter((q) => q.block === n && (sentence == null || q.sentence === sentence));
+}
+// Text with each verified, exactly-found quote wrapped in <mark>; returns [fragment, hits].
+function highlight(text, quotes) {
+  const ranges = [];
+  for (const q of quotes || []) {
+    if (!q.verified || !q.quote) continue;
+    const i = text.indexOf(q.quote);
+    if (i >= 0) ranges.push([i, i + q.quote.length]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const r of ranges) {
+    const top = merged[merged.length - 1];
+    if (top && r[0] <= top[1]) top[1] = Math.max(top[1], r[1]); else merged.push(r.slice());
+  }
+  const frag = document.createDocumentFragment();
+  let last = 0;
+  for (const [a, b] of merged) { frag.append(text.slice(last, a), el("mark", null, text.slice(a, b))); last = b; }
+  frag.append(text.slice(last));
+  return [frag, merged.length];
+}
+
+function openBlock(n, sentence, trigger) {
+  if (!S || !S.blocks.has(n)) return;
+  lastFocus = trigger || document.activeElement;
+  panelCtx = { n, sentence, view: "block", doc: null };
+  $("panel").hidden = false;
+  document.body.classList.add("panel-open");
+  renderPanel();
+  markActive();
+  $("pclose").focus();
+}
+function closePanel() {
+  $("panel").hidden = true;
+  document.body.classList.remove("panel-open");
+  panelCtx = null;
+  markActive();
+  if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
+  else if (lastFocus && lastFocus.dataset && lastFocus.dataset.n) {
+    const again = document.querySelector('.cite[data-n="' + lastFocus.dataset.n + '"]');
+    (again || $("q")).focus();
+  } else $("q").focus();
+}
+function markActive() {
+  document.querySelectorAll(".cite.active").forEach((c) => c.classList.remove("active"));
+  if (panelCtx) document.querySelectorAll('.cite[data-n="' + panelCtx.n + '"]').forEach((c) => c.classList.add("active"));
+}
+
+function quoteNote(qs, hits) {
+  if (qs == null) {
+    if (S.answer && S.answer.sentences.length && !S.done) return "finding the quote\u2026";
+    return null;
+  }
+  if (panelCtx.sentence == null) return hits ? "Highlighted: the passages quoted in the answer." : null;
+  return hits ? null : "no exact quote found";
+}
+
+function renderPanel() {
+  if (!panelCtx || !S) return;
+  const b = S.blocks.get(panelCtx.n);
+  const qs = quotesFor(b.n, panelCtx.sentence);
+  $("ptitle").replaceChildren("[" + b.n + "] " + (b.title || b.doc_id));
+  $("pmeta").replaceChildren(blockMeta(b));
+  const links = [];
+  if (panelCtx.view === "block") {
+    links.push(el("button", { type: "button", class: "linkbtn", onclick: () => openDoc(b) }, "Open full document"));
+  } else {
+    links.push(el("button", { type: "button", class: "linkbtn", onclick: () => { panelCtx.view = "block"; renderPanel(); } }, "Back to the cited block"));
+  }
+  $("plinks").replaceChildren(...links);
+  const body = $("pbody");
+  if (panelCtx.view === "block") {
+    const [frag, hits] = highlight(b.text, qs);
+    const note = quoteNote(qs, hits);
+    body.replaceChildren(note ? el("p", { class: "note" }, note) : "", el("div", { class: "ptext" }, frag));
+  } else if (panelCtx.doc === "loading") {
+    body.replaceChildren(el("p", { class: "note" }, "Loading the document\u2026"));
+  } else if (panelCtx.doc && panelCtx.doc.error) {
+    body.replaceChildren(el("div", { class: "error" }, "Could not load the document: " + panelCtx.doc.error));
+  } else {
+    const d = panelCtx.doc;
+    const nodes = [];
+    if (d.header) nodes.push(el("div", { class: "docheader" }, d.header));
+    for (const c of d.chunks || []) {
+      const cited = c.chunk_id === b.chunk_id;
+      const [frag] = cited ? highlight(c.text, qs) : [c.text];
+      nodes.push(el("div", { class: "chunk" + (cited ? " cited" : ""), "data-chunk": c.chunk_id }, frag));
+    }
+    body.replaceChildren(...nodes);
+  }
+  const target = body.querySelector("mark") || body.querySelector(".chunk.cited");
+  if (target) target.scrollIntoView({ block: "center" });
+  else body.scrollTop = 0;
+}
+
+async function openDoc(b) {
+  panelCtx.view = "doc";
+  panelCtx.doc = "loading";
+  const ctx = panelCtx;
+  renderPanel();
+  try {
+    const r = await fetch("/api/doc/" + encodeURIComponent(b.doc_id));
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const d = await r.json();
+    if (panelCtx !== ctx) return;
+    ctx.doc = d;
+  } catch (e) {
+    if (panelCtx !== ctx) return;
+    ctx.doc = { error: e.message };
+  }
+  renderPanel();
+}
+
+// ---------- events ----------
+function handle(kind, data) {
+  switch (kind) {
+    case "sources":
+      for (const b of data.blocks) S.blocks.set(b.n, b);
+      setStage("retrieve", "ok", "Found " + data.blocks.length + " source" + (data.blocks.length === 1 ? "" : "s"));
+      setStage("s2", "running", "Checking the sources\u2026");
+      break;
+    case "route":
+      S.route = data;
+      setStage("s2", "ok", "Checked the sources: " + data.verdict + (data.style === "candidates" ? " (listing candidates)" : ""));
+      setStage("answer", "running", "Writing\u2026");
+      break;
+    case "token":
+      S.raw += data.text;
+      scheduleRender();
+      break;
+    case "answer":
+      S.answer = data;
+      const ns = data.sentences.length;
+      if (!ns) setStage("answer", "ok", data.abstained ? "No answer in the documents found" : "Empty answer");
+      else setStage("answer", "ok", "Wrote " + ns + " sentence" + (ns === 1 ? "" : "s") + (data.abstained ? " (partial answer)" : ""));
+      if (ns) setStage("quotes", "running", "Finding quotes\u2026");
+      renderPanel();
+      break;
+    case "quotes": {
+      S.quotes = data.quotes;
+      const exact = data.quotes.filter((q) => q.verified && q.quote).length;
+      setStage("quotes", "ok", "Found quotes: " + exact + " of " + data.quotes.length + " exact");
+      renderPanel();
+      break;
+    }
+    case "error":
+      S.errors.push(data);
+      setStage(data.stage, "failed", "Failed: " + data.stage);
+      break;
+    case "done":
+      S.done = data;
+      if (data.error && !S.errors.length) S.errors.push({ stage: "request", message: data.error });
+      for (const k of STAGE_ORDER) if (S.stages[k] && S.stages[k].state === "running") S.stages[k].state = "";
+      render();
+      if (!S.quotes) renderPanel();
+      break;
+  }
+}
+
+// Parses one SSE message: "event:" and "data:" lines; ":" lines are keepalive comments.
+function parseMessage(chunk) {
+  let event = "message"; const data = [];
+  for (const line of chunk.split("\n")) {
+    if (!line || line.startsWith(":")) continue;
+    const i = line.indexOf(":");
+    const field = i < 0 ? line : line.slice(0, i);
+    let value = i < 0 ? "" : line.slice(i + 1);
+    if (value.startsWith(" ")) value = value.slice(1);
+    if (field === "event") event = value;
+    else if (field === "data") data.push(value);
+  }
+  return data.length ? { event, data: data.join("\n") } : null;
+}
+
+async function ask(question) {
+  question = question.trim();
+  if (!question) return;
+  if (controller) controller.abort();
+  controller = new AbortController();
+  const mine = controller;
+  if (!$("panel").hidden) closePanel();
+  S = newState(question);
+  const state = S;
+  setStage("retrieve", "running", "Searching\u2026");
+  $("go").disabled = true;
+  try {
+    const r = await fetch("/api/ask", { method: "POST", signal: mine.signal,
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+      body: JSON.stringify({ question, tag: "" }) });
+    if (!r.ok || !r.body) throw new Error("HTTP " + r.status);
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true }).replace(/\r\n?/g, "\n");
+      let cut;
+      while ((cut = buf.indexOf("\n\n")) >= 0) {
+        const msg = parseMessage(buf.slice(0, cut));
+        buf = buf.slice(cut + 2);
+        if (!msg || S !== state) continue;
+        try { handle(msg.event, JSON.parse(msg.data)); }
+        catch (e) { console.error("bad event", msg, e); }
+      }
+    }
+    if (S === state && buf.trim()) { const msg = parseMessage(buf); if (msg) handle(msg.event, JSON.parse(msg.data)); }
+    if (S === state && !S.done) {
+      S.errors.push({ stage: "connection", message: "The stream ended before the server finished." });
+      render();
+    }
+  } catch (e) {
+    if (e.name === "AbortError" || S !== state) return;
+    S.errors.push({ stage: "connection", message: e.message });
+    for (const k of STAGE_ORDER) if (S.stages[k] && S.stages[k].state === "running") S.stages[k].state = "failed";
+    render();
+  } finally {
+    if (controller === mine) { controller = null; $("go").disabled = false; }
+  }
+}
+
+// ---------- wiring ----------
+$("ask").addEventListener("submit", (ev) => { ev.preventDefault(); ask($("q").value); });
+$("pclose").addEventListener("click", closePanel);
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && !$("panel").hidden) closePanel(); });
+
+fetch("/api/examples").then((r) => r.ok ? r.json() : null).then((d) => {
+  if (!d || !Array.isArray(d.questions)) return;
+  $("examples").replaceChildren(...d.questions.map((q) => el("button", { type: "button", class: "example",
+    onclick: () => { $("q").value = q; ask(q); } }, q)));
+}).catch(() => {});
+
+fetch("/api/health").then((r) => r.ok ? r.json() : { ok: false }).then((d) => {
+  $("health").textContent = d && d.ok ? "" : "server not ready";
+  $("health").classList.toggle("bad", !(d && d.ok));
+}).catch(() => { $("health").textContent = "server unreachable"; $("health").classList.add("bad"); });
+</script>
+</body>
+</html>

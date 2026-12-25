@@ -79,6 +79,7 @@ STRATEGIES = {
 
 
 @cache
+@cache  # loading takes about a second; the app cuts a chunk on most questions
 def load_tokenizer() -> Tokenize:
     from transformers import AutoTokenizer
     from transformers.utils import logging

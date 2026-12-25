@@ -1,0 +1,366 @@
+"""One question through the whole pipeline, as the app runs it, yielding the events of events.py.
+
+    uv run python -m enterprise_qa.pipeline "How did we fix the login outage?" [--tag manual]
+
+1. Retrieve (D20-D25): embed, BM25 and k-NN top 300, RRF, rerank-3-lite on the top 100.
+2. Context: the best chunks up to 5,000 tokens (Phase 3), numbered as blocks.
+3. S2, the sufficiency check (D29): on "candidates" the answer lists the candidates; on every
+   other verdict, and when the check fails, the plain prompt answers (E30's pipeline).
+4. The answer streams. Text that could still turn out to be the abstention string is held
+   back, so a reader never sees ANSWER_NOT_IN_CONTEXT appear.
+5. Quotes (D27): a second call finds a word-for-word quote per citation, after the answer is
+   shown. Long answers are split into groups of sentences, one call each, in parallel.
+
+The evaluated pipeline (E30) answered with the plain prompt first and ran S2 on that context
+afterwards. Here S2 runs first; the context, prompts and settings are the same.
+
+Every paid call goes through the spend ledger. `done` is always the last event.
+"""
+
+import argparse
+import json
+import threading
+import time
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any, Protocol
+
+import anthropic
+
+from enterprise_qa.answering import (
+    MAX_PROMPT_TOKENS,
+    NO_ANSWER,
+    RETRY_WAITS_S,
+    Budget,
+    call_model,
+    max_input_tokens,
+    parse_reply,
+    worst_case_usd,
+)
+from enterprise_qa.chunk_eval import fill_budget
+from enterprise_qa.chunking import Chunk, load_tokenizer
+from enterprise_qa.citing import attach_quotes, attach_request, quote_ok, read_quotes
+from enterprise_qa.config import ROOT, Answering, load_config
+from enterprise_qa.events import (
+    AnswerEvent,
+    Block,
+    CitedSentence,
+    Done,
+    ErrorEvent,
+    Event,
+    Quote,
+    QuotesEvent,
+    RouteEvent,
+    Sources,
+    Token,
+)
+from enterprise_qa.routing import CANDIDATES, PLAIN, VERDICTS, s2_request
+from enterprise_qa.schemas import Answer, ContextChunk, Sentence
+from enterprise_qa.spend import Ledger
+
+QUOTE_GROUP_CITATIONS = 8  # citations per quote call; E30's slowest quote calls had 20 or more
+QUOTE_WORKERS = 4
+
+
+class Search(Protocol):
+    def __call__(self, question: str) -> tuple[list[str], dict[str, float], int]: ...
+
+
+def request_log() -> Path:
+    return ROOT / "data" / "logs" / "app-requests.jsonl"
+
+
+def fields(header: str) -> dict[str, str]:
+    return dict(part.split(": ", 1) for part in header.split(" | ") if ": " in part)
+
+
+def blocks(context: Sequence[ContextChunk], heads: Mapping[str, str]) -> list[Block]:
+    out = []
+    for n, c in enumerate(context, start=1):
+        meta = fields(heads.get(c.doc_id, ""))
+        out.append(Block(n=n, chunk_id=c.chunk_id, doc_id=c.doc_id, title=c.title,
+                         source=meta.get("Source", ""), author=meta.get("Author", ""),
+                         date=meta.get("Date", ""), updated=meta.get("Updated", ""),
+                         text=c.text))  # fmt: skip
+    return out
+
+
+def cited_sentences(sentences: Sequence[Sentence], context: Sequence[ContextChunk]):
+    number = {c.chunk_id: n for n, c in enumerate(context, start=1)}
+    return [
+        CitedSentence(
+            text=s.text,
+            blocks=list(dict.fromkeys(number.get(c.chunk_id, 0) for c in s.citations)),
+        )
+        for s in sentences
+    ]
+
+
+def quote_groups(sentences: Sequence[Sentence], size: int = QUOTE_GROUP_CITATIONS):
+    """Consecutive (start, end) ranges of sentences with at most `size` citations each; a
+    sentence with more is a group alone."""
+    groups, start, count = [], 0, 0
+    for i, s in enumerate(sentences):
+        n = len(s.citations)
+        if count and count + n > size:
+            groups.append((start, i))
+            start, count = i, 0
+        count += n
+    if start < len(sentences):
+        groups.append((start, len(sentences)))
+    return [(a, b) for a, b in groups if any(s.citations for s in sentences[a:b])]
+
+
+class Holdback:
+    """Holds streamed text back while it could still be the abstention string."""
+
+    def __init__(self, marker: str = NO_ANSWER) -> None:
+        self.marker, self.pending, self.open = marker, "", False
+
+    def feed(self, text: str) -> str:
+        if self.open:
+            return text
+        self.pending += text
+        if self.marker.startswith(self.pending.strip()):
+            return ""
+        self.open = True
+        out, self.pending = self.pending, ""
+        return out
+
+
+class Pipeline:
+    def __init__(
+        self,
+        search: Search,
+        chunks: Mapping[str, Chunk],
+        heads: Mapping[str, str],
+        client: anthropic.Anthropic,
+        settings: Answering,
+        budget: Budget,
+        log: Path | None = None,
+    ) -> None:
+        self.search, self.chunks, self.heads = search, chunks, heads
+        self.client, self.settings, self.budget = client, settings, budget
+        self.log = log
+        self._log_lock = threading.Lock()
+        self._pool = ThreadPoolExecutor(QUOTE_WORKERS * 4)
+
+    @classmethod
+    def load(cls) -> "Pipeline":
+        from enterprise_qa.answering import connect
+        from enterprise_qa.retrieve import Retriever
+
+        retriever = Retriever()
+        config = load_config()
+        settings = config.answering
+        price = config.prices[settings.model]
+        ledger = Ledger(config.spend.ledger, config.spend.caps_usd)
+        budget = Budget(ledger, settings.model, price, run="app")
+        retriever.search("warm up")  # first calls open connections; keep them off a reader
+        load_tokenizer()  # cuts the last chunk to the context budget
+        return cls(retriever.search, retriever.chunks, retriever.heads, connect(), settings,
+                   budget, request_log())  # fmt: skip
+
+    # --- paid calls ---
+
+    def _paid(self, request: dict[str, Any]) -> tuple[anthropic.types.Message, float, float]:
+        """A non-streaming call: the reply, its wall time in ms and its cost."""
+        reserved = worst_case_usd(request, self.budget.price)
+        self.budget.reserve(reserved)
+        try:
+            message, ms = call_model(self.client, request)
+        except anthropic.APIStatusError:
+            self.budget.release(reserved)
+            raise
+        return message, ms, self.budget.settle(reserved, message.usage)
+
+    def _s2(self, question: str, context: Sequence[ContextChunk]) -> tuple[str, str, float]:
+        """Verdict, note and cost. A failed check is "unchecked", which answers plainly."""
+        request = s2_request(question, context, self.heads, self.settings.model,
+                             self.settings.effort)  # fmt: skip
+        try:
+            message, _, usd = self._paid(request)
+        except anthropic.APIError as e:
+            return "unchecked", f"check failed: {type(e).__name__}", 0.0
+        try:
+            if message.stop_reason != "end_turn":
+                raise ValueError(f"stop reason {message.stop_reason}")
+            data = json.loads("".join(b.text for b in message.content if b.type == "text"))
+            if data["verdict"] not in VERDICTS:
+                raise ValueError(f"unknown verdict {data['verdict']}")
+            return data["verdict"], data.get("note", ""), usd
+        except (ValueError, KeyError, TypeError) as e:
+            return "unchecked", f"check failed: {e}", usd
+
+    def _stream(self, request: dict[str, Any]):
+        """Yield the reply's text pieces, then return the final message. Retries only when
+        turned away before any text arrived."""
+        for wait in (*RETRY_WAITS_S, None):
+            sent = False
+            try:
+                with self.client.messages.stream(**request) as stream:
+                    for text in stream.text_stream:
+                        sent = True
+                        yield text
+                    return stream.get_final_message()
+            except (anthropic.RateLimitError, anthropic.OverloadedError,
+                    anthropic.ServiceUnavailableError):  # fmt: skip
+                if sent or wait is None:
+                    raise
+                time.sleep(wait)
+        raise AssertionError("unreachable")
+
+    def _quotes(self, answer: Answer) -> tuple[list[Quote], float]:
+        groups = quote_groups(answer.sentences)
+
+        def one(group: tuple[int, int]):
+            a, b = group
+            part = answer.model_copy(update={"sentences": answer.sentences[a:b]})
+            request = attach_request(part, self.settings.model, self.settings.effort)
+            message, _, usd = self._paid(request)
+            if message.stop_reason != "end_turn":
+                return [], usd
+            reply = "".join(x.text for x in message.content if x.type == "text")
+            found = read_quotes(reply)
+            return [q.model_copy(update={"sentence": q.sentence + a}) for q in found], usd
+
+        found, usd = [], 0.0
+        for quotes, cost in self._pool.map(one, groups):
+            found += quotes
+            usd += cost
+        quoted = attach_quotes(answer, found)
+        texts = {c.chunk_id: c.text for c in answer.context}
+        number = {c.chunk_id: n for n, c in enumerate(answer.context, start=1)}
+        out = [
+            Quote(
+                sentence=i,
+                block=number[c.chunk_id],
+                quote=c.quote or "",
+                verified=quote_ok(c, texts),
+            )  # fmt: skip
+            for i, s in enumerate(quoted.sentences)
+            for c in s.citations
+            if c.chunk_id in number
+        ]
+        return out, usd
+
+    # --- one question ---
+
+    def ask(self, question: str, tag: str = "") -> Iterator[Event]:
+        start = time.perf_counter()
+        done = Done(request_id=uuid.uuid4().hex[:12], question=question, tag=tag, total_ms=0)
+
+        def since() -> float:
+            return (time.perf_counter() - start) * 1000
+
+        stage = "retrieve"
+        try:
+            order, ms, _ = self.search(question)
+            done.ms.update({k: v for k, v in ms.items() if k != "total"})
+            done.ms["retrieve"] = ms.get("total", since())
+            t = time.perf_counter()
+            taken = fill_budget((self.chunks[c] for c in order), self.settings.context_tokens)
+            context = [ContextChunk(chunk_id=c.chunk_id, doc_id=c.doc_id, title=c.title,
+                                    text=c.text) for c in taken]  # fmt: skip
+            done.ms["context"] = (time.perf_counter() - t) * 1000
+            yield Sources(blocks=blocks(context, self.heads))
+
+            stage = "s2"
+            t = time.perf_counter()
+            verdict, note, usd = self._s2(question, context)
+            done.ms["s2"] = (time.perf_counter() - t) * 1000
+            done.usd += usd
+            style = CANDIDATES if verdict == "candidates" else PLAIN
+            done.verdict, done.style = verdict, "candidates" if style is CANDIDATES else "plain"
+            yield RouteEvent(verdict=verdict, style=done.style, note=note)
+
+            stage = "answer"
+            request = style.build(question, context, self.settings)
+            if (bound := max_input_tokens(request)) > MAX_PROMPT_TOKENS:
+                raise ValueError(f"prompt of up to {bound} tokens is too large")
+            yield from self._answer(request, context, done, since)
+        except Exception as e:  # noqa: BLE001 - every failure becomes an event, then done
+            done.error = f"{stage}: {type(e).__name__}: {e}"
+            yield ErrorEvent(stage=stage, message=f"{type(e).__name__}: {e}")
+        except SystemExit as e:  # the Voyage clients exit on an API error
+            done.error = f"{stage}: {e}"
+            yield ErrorEvent(stage=stage, message=str(e))
+        done.total_ms = since()
+        self._write(done)
+        yield done
+
+    def _answer(self, request, context, done: Done, since) -> Iterator[Event]:
+        hold = Holdback()
+        reserved = worst_case_usd(request, self.budget.price)
+        self.budget.reserve(reserved)
+        t = time.perf_counter()
+        pieces = self._stream(request)
+        settled = False
+        try:
+            while True:
+                try:
+                    text = next(pieces)
+                except StopIteration as end:
+                    message = end.value
+                    break
+                if out := hold.feed(text):
+                    if done.ttft_ms is None:
+                        done.ttft_ms = since()
+                    yield Token(text=out)
+            done.ms["answer"] = (time.perf_counter() - t) * 1000
+            done.usd += self.budget.settle(reserved, message.usage)
+            settled = True
+        finally:
+            if not settled:  # turned away, or the reader left mid-stream: cost unknown
+                self.budget.release(reserved)
+        if message.stop_reason != "end_turn":
+            raise RuntimeError(f"answer stopped: {message.stop_reason}")
+        reply = "".join(b.text for b in message.content if b.type == "text")
+        sentences, abstained = parse_reply(reply, context)
+        done.abstained = abstained
+        if done.ttft_ms is None:
+            done.ttft_ms = since()
+        done.answer_ms = since()
+        yield AnswerEvent(sentences=cited_sentences(sentences, context), abstained=abstained)
+        if not any(s.citations for s in sentences):
+            return
+
+        done.ms["quotes"] = 0.0
+        t = time.perf_counter()
+        answer = Answer(question_id=done.request_id, sentences=sentences, abstained=False,
+                        context=list(context), model=self.settings.model, input_tokens=0,
+                        output_tokens=0, usd=0.0, latency_ms=0.0)  # fmt: skip
+        try:
+            quotes, usd = self._quotes(answer)
+        finally:
+            done.ms["quotes"] = (time.perf_counter() - t) * 1000
+        done.usd += usd
+        yield QuotesEvent(quotes=quotes)
+
+    def _write(self, done: Done) -> None:
+        if self.log is None:
+            return
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        with self._log_lock, self.log.open("a") as f:
+            f.write(done.model_dump_json() + "\n")
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    cli = argparse.ArgumentParser(description="Ask one question through the app's pipeline")
+    cli.add_argument("question")
+    cli.add_argument("--tag", default="cli")
+    args = cli.parse_args(argv)
+    pipeline = Pipeline.load()
+    for event in pipeline.ask(args.question, args.tag):
+        if isinstance(event, Token):
+            print(event.text, end="", flush=True)
+        elif isinstance(event, Sources):
+            print(f"[{len(event.blocks)} blocks]")
+        else:
+            print(f"\n{event.model_dump_json(exclude={'sentences', 'quotes'})}")
+
+
+if __name__ == "__main__":
+    main()
