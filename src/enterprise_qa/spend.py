@@ -78,3 +78,12 @@ class Ledger:
         }  # fmt: skip
         with self.path.open("a") as f:
             f.write(json.dumps(entry) + "\n")
+
+
+def paid_tokens(used: int, tokens: int, free: int) -> int:
+    """Tokens of the next call that fall past the free allowance, given `used` before it.
+
+    Only this call's share counts: charging `used + tokens - free` each time would bill every
+    earlier paid token again on every call.
+    """
+    return max(0, used + tokens - free) - max(0, used - free)

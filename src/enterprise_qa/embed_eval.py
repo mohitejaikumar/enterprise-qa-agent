@@ -43,7 +43,7 @@ from enterprise_qa.config import load_config
 from enterprise_qa.eval_sets import _pick, load_subset
 from enterprise_qa.retrieval_metrics import Scores, bootstrap_means, percentile
 from enterprise_qa.schemas import Question
-from enterprise_qa.spend import Ledger
+from enterprise_qa.spend import Ledger, paid_tokens
 
 SAMPLE_DOCS = 8_000
 SAMPLE_PURPOSE = "long-context"  # the name E8 drew it under; changing it changes the sample
@@ -153,8 +153,7 @@ class VoyageEmbedder:
         return self.ledger.input_tokens(self.model.name)
 
     def usd(self, tokens: int) -> float:
-        paid = max(0, self.used() + tokens - self.FREE_TOKENS)
-        return self.price.usd(paid, 0)
+        return self.price.usd(paid_tokens(self.used(), tokens, self.FREE_TOKENS), 0)
 
     def post(self, texts: Sequence[str], input_type: str) -> dict:
         body = {"input": list(texts), "model": self.model.name, "input_type": input_type}

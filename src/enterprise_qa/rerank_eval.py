@@ -30,7 +30,7 @@ from enterprise_qa.chunking import Chunk, load_chunks
 from enterprise_qa.config import ROOT, load_config
 from enterprise_qa.embed_eval import SUBSET_STRATEGY, post_voyage
 from enterprise_qa.retrieval_metrics import Scores, bootstrap_means, percentile
-from enterprise_qa.spend import Ledger
+from enterprise_qa.spend import Ledger, paid_tokens
 from enterprise_qa.stack_eval import load, split_questions
 
 SPLIT = "dev"  # never the test split: these runs choose things
@@ -203,7 +203,7 @@ class VoyageReranker:
         return self.ledger.input_tokens(self.model)
 
     def usd(self, tokens: int) -> float:
-        return self.price.usd(max(0, self.used() + tokens - self.FREE_TOKENS), 0)
+        return self.price.usd(paid_tokens(self.used(), tokens, self.FREE_TOKENS), 0)
 
     def _body(self, query: str, documents: Sequence[str]) -> dict:
         estimate = (len(query) // 3) * len(documents) + sum(len(d) // 3 for d in documents)

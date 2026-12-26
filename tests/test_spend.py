@@ -54,3 +54,16 @@ def test_a_line_still_being_written_is_counted_once_complete(ledger):
     with ledger.path.open("a") as f:
         f.write(' "input_tokens": 1}\n')
     assert ledger.spent("openai") == pytest.approx(0.75)
+
+
+def test_paid_tokens_counts_only_this_calls_share():
+    from enterprise_qa.spend import paid_tokens
+
+    assert paid_tokens(used=100, tokens=50, free=200) == 0  # all free
+    assert paid_tokens(used=180, tokens=50, free=200) == 30  # crosses the line
+    assert paid_tokens(used=300, tokens=50, free=200) == 50  # earlier paid tokens not billed again
+    calls, used, paid = [40] * 10, 0, 0
+    for t in calls:
+        paid += paid_tokens(used, t, 200)
+        used += t
+    assert paid == used - 200
