@@ -13,6 +13,7 @@ it takes about a minute. The pipeline is synchronous, so FastAPI runs each strea
 thread pool.
 """
 
+import os
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -52,7 +53,12 @@ state: dict[str, Any] = {}
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    pipeline = Pipeline.load()
+    if os.environ.get("QA_FAKE_APIS") == "1":  # load tests of our own capacity, $0
+        from enterprise_qa.fakes import load_pipeline
+
+        pipeline = load_pipeline()
+    else:
+        pipeline = Pipeline.load()
     by_doc: dict[str, list[str]] = {}
     for chunk_id, chunk in pipeline.chunks.items():
         by_doc.setdefault(chunk.doc_id, []).append(chunk_id)
