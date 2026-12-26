@@ -98,3 +98,11 @@ S2 and both answers now start together, which takes S2 off the wait for the firs
 **Next ceilings:**
 - The quote pool. A bigger pool is free; the next limit after it is Anthropic's input tokens.
 - The call pool: 64 threads at 3 calls per question, about 21 questions in flight.
+
+## Our own limit, with the paid APIs faked (E33)
+
+With Voyage and Anthropic replaced by stand-ins that wait as long as the real calls did ($0), throughput stops at **about 3.1 questions per second** from 32 users up to 96. The first token stays at P99 8.4-10.2 s, while end to end P99 grows from 18 to 44 s.
+
+- **The bottleneck is the server's 40 threads, held per event, not per request.** A sync generator gets one thread turn per event, and an answer is about 90 events. Once threads are held by requests waiting on S2 or on quotes, every text event waits for one, so the stream slows after the first token.
+- **The quote pool (16 threads) is next.**
+- **The closed-loop test hides this from the ttft rule,** so the limit is read from the throughput plateau.

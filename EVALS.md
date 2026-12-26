@@ -1164,3 +1164,40 @@ Basic is 0.929 (70) and semantic 0.860 (50).
   - "What is Redwood Inference's end-to-end process for making a production change…"
 
   Both are long-process questions, not load effects.
+
+### E33. Our own capacity, with the paid APIs faked (2026-12-26, `73663f6`, `QA_FAKE_APIS=1`)
+
+- **Config:** as E32 (A3, same laptop, same stop rule), but Voyage and Anthropic are stand-ins (`fakes.py`).
+  - Each call waits a time drawn from the E31-E32 recorded times, then returns a canned reply.
+  - The stand-ins never slow down and never refuse.
+  - Everything else is real: OpenSearch, the thread pools, the event stream and the server.
+  - The steps were 24 → 32 → 40 → 48 → 64 → 80 → 96 users, 120 s each.
+  - The log goes to `data/logs/app-requests-fake.jsonl`, separate from the real log.
+- **Cost:** $0. The real spend ledger is untouched.
+- **Results (client side, seconds):**
+
+  | users | finished | per s | errors | ttft P50 | ttft P95 | ttft P99 | total P95 | total P99 | result |
+  |---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+  | 24 | 282 | 2.35 | 0 | 4.8 | 7.5 | 8.6 | 16.3 | 19.1 | pass |
+  | 32 | 364 | 3.03 | 0 | 4.5 | 7.2 | 8.4 | 16.1 | 18.1 | pass |
+  | 40 | 367 | 3.06 | 0 | 4.6 | 7.9 | 8.9 | 18.5 | 22.2 | pass |
+  | 48 | 375 | 3.12 | 0 | 4.9 | 7.8 | 9.2 | 21.3 | 24.5 | pass |
+  | 64 | 358 | 2.98 | 0 | 4.9 | 8.0 | 9.4 | 28.5 | 31.4 | pass |
+  | 80 | 376 | 3.13 | 0 | 5.1 | 8.0 | 9.4 | 33.3 | 35.6 | pass |
+  | 96 | 363 | 3.02 | 0 | 5.2 | 8.4 | 10.2 | 42.0 | 43.8 | pass |
+
+- **Stage P50 from the server log, 24 → 80 → 96 users:**
+  - ttft 4.8 → 4.9 → 4.7 s;
+  - answer 3.9 → 16.1 → 22.2 s;
+  - quotes 3.4 → 7.1 → 8.5 s;
+  - end to end 9.6 → 25.5 → 32.5 s.
+- **Takeaway:**
+  - **Our server's capacity is about 3.1 questions per second.** Throughput stops rising at 32 users. After that, more users only wait longer.
+  - **Every step "passed"** because the test is a closed loop: users who wait send less, so the ttft rule never trips (coordinated omission). The limit shows as the throughput plateau and the end to end time.
+  - **The main bottleneck is the server's thread pool, per event.**
+    - FastAPI runs a sync generator with one `anyio.to_thread.run_sync` per event (`iterate_in_threadpool`), from anyio's default pool of 40 threads.
+    - An answer is about 90 text events. Each one waits for a free thread, while many threads are held by requests blocked on S2 or on the quote pool.
+    - So streaming slows (answer P50 3.9 → 22 s), while the first token, a few events in, does not.
+  - **The second bottleneck is the quote pool (16 threads):** quotes P50 3.4 → 8.5 s.
+  - The ceilings worked out on paper (`docs/capacity.md`: server threads 2.9-4.3, quote pool 2.8 per second) were close. The paper assumed one thread per request, but the real cost is one thread turn per event.
+- **Limits:** the fakes are always fast and never refuse. The real APIs add their own limits on top: Anthropic input tokens at about 5.4 questions per second; Voyage's limit is unknown, above 2.56 per second.
