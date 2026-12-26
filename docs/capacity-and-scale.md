@@ -124,7 +124,7 @@ A3 costs +29% per question (E31 $0.0033 → E32 $0.0042). At this volume that is
 
 ### What is NOT yet known
 
-- **Numbers on the deployed host.** Everything ran on one laptop with locust, the server and OpenSearch sharing 12 cores. The host is not chosen yet (Gate G).
+- **Numbers on a real host.** Everything ran on one laptop with locust, the server and OpenSearch sharing 12 cores. The project is intentionally not deployed (D32), so a host's shared vCPUs and its network distance to the APIs are unmeasured.
 - **The Voyage tier** and its real TPM limit.
 - **Sustained 429 behaviour:** no run held more than 10M input tokens a minute for longer than 30 s. It needs 2-minute steps, at about $1.9 a minute (E35).
 - **The real traffic shape:** the peak factor, think time, how often questions repeat, and how long answers are.
@@ -175,7 +175,7 @@ It depends which limit you mean, so I give three numbers:
 - Sustained, Anthropic's 10M input tokens a minute caps us at about 10M / 32.2K / 60 ≈ 5.2 a second.
 
 For 10,000 users asking 10 questions a day, that is enough on average (3.5 a second) but not at a peak of about 10.
-*Be honest about:* all of it is on one laptop; the deployed host is not measured.
+*Be honest about:* all of it is on one laptop; the project was not deployed (D32), so no host was measured.
 
 **2. Walk me through the capacity estimate for 10,000 users.**
 - 10,000 × 10 = 100,000 questions a day. Over 8 working hours that is 3.5 a second; with a 2-3× peak, 7-10.

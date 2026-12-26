@@ -34,7 +34,7 @@ Gates A-G are open until eval numbers exist.
 
 ## D8. Goal: beat our own baseline, use the paper as an outside check (2026-12-18)
 - **Why:** The paper's correctness scores depend on GPT-5.4 writing the answers, so ours do not compare directly. Document recall does.
-- **Choice, in order:** (1) reproduce the paper's BM25 document recall (68.4% at k=10); (2) at least +10 points of document recall over our BM25 on the full corpus; (3) at least 90% citation precision with a human-checked judge; (4) deployed app with measured P95/P99.
+- **Choice, in order:** (1) reproduce the paper's BM25 document recall (68.4% at k=10); (2) at least +10 points of document recall over our BM25 on the full corpus; (3) at least 90% citation precision with a human-checked judge; (4) deployed app with measured P95/P99. Target 4 changed in D32: P95/P99 measured under load on one laptop, no deployment.
 - **Consequences:** Targets 2 and 3 are provisional until Phase 0 numbers exist.
 
 ## D9. Budget: hard caps of $25 Anthropic and $15 OpenAI (2026-12-18)
@@ -53,7 +53,7 @@ Gates A-G are open until eval numbers exist.
 - **Choice:** Take answerable dev questions, hide their gold documents from search, and expect "I don't know". Reported separately from the 20 official unanswerable questions.
 - **Consequences:** A near-duplicate document may still hold the answer, so failures need a manual look.
 
-## D13. Public demo searches the 50K subset (2026-12-18)
+## D13. Public demo searches the 50K subset (2026-12-18; no public demo after D32)
 - **Choice:** The app states its corpus size. Example questions are cached; live questions are limited per visitor, with a daily cap of 100 (~$0.14/day at estimated Haiku prices).
 
 ## D14. Git (2026-12-18)
@@ -332,6 +332,17 @@ Gates A-G are open until eval numbers exist.
   - The cost of a cancelled answer is still a lower bound.
 - **Consequences:** the bottleneck is now the paid APIs' limits (Anthropic input tokens, Voyage tier), then OpenSearch on a shared machine.
 
+## D32. Not deployed: the project ends at a measured local build (2026-12-26)
+- **Question:** Where should the app be hosted (the second half of Gate G)?
+- **Options:** (A) one DigitalOcean VM with docker compose, $24-48 a month; (B) Fly.io, two machines, about $40 a month; (C) Render, about $112 a month; (D) laptop + tunnel, $0; (E) no deployment.
+- **Evidence:** the app needs about 4-4.5 GB (app 1.45 GB measured, OpenSearch heap 1-2 GB, k-NN graph about 0.44 GB). A public URL also needs a spend guard: about 650 questions of free Voyage rerank tokens and about $6.7 of Anthropic budget remain.
+- **Choice:** E, by the owner. The aim was to build the system correctly and learn from measuring it, not to run a public service.
+- **Consequences:**
+  - The "deployed URL" item in the brief is dropped. P95/P99 come from the laptop load tests (E31-E35), not from a host.
+  - The host's numbers (shared vCPU, network distance to the APIs) stay unknown, and the docs say so.
+  - D13's public demo and its daily cap are not built.
+  - The UI was rebuilt as a local chat app instead (Minor).
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
@@ -343,6 +354,7 @@ Gates A-G are open until eval numbers exist.
 - Four raw document ids are each shared by two different documents. We merge each pair, because `qst_0413` needs both tickets behind one id.
 - The Phase 0 BM25 baseline uses OpenSearch with its standard analyzer, only because the paper did. This does not decide Gate D.
 - `CLAUDE.md` stays out of the public repo.
+- The web UI is a chat layout: a sidebar of past conversations kept in the browser's `localStorage` (40 at most), one turn per question, a stop button, and the source panel. Each question is still answered alone: follow-ups do not see earlier turns. `/api/examples` also returns each question's type, for the example cards.
 - CI re-scores the dev run saved in `baselines/` and cannot search again, so after changing retrieval, search again and run `regression check RUN.jsonl`. It downloads only the questions file (409 KB, fixed revision and checksum).
 - A parsed document is metadata plus blocks: one Slack message, email, call turn, comment or page section each. Only the fields the benchmark itself searches go into blocks; the rest is metadata.
 - A document's location is the folder it is in, not the channel or space its record names, because comparing the two reveals documents misfiled on purpose (LEARNINGS 19).

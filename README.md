@@ -4,7 +4,7 @@ Ask a question about a company's internal knowledge and get an answer whose sent
 
 The company is simulated: [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) has 511,962 documents from nine tools (Slack, Gmail, Jira, Confluence and others) and 500 questions with reference answers.
 
-**Status:** Phase 3 of 4 done. The evaluation harness, ingestion, the retrieval stack (hybrid search, metadata, a reranker) and answers with enforced citations are built and measured on a 50K-document subset. The web app, latency tests and the full-corpus run come next; see `PLAN.md`.
+**Status:** complete. The evaluation harness, ingestion, the retrieval stack (hybrid search, metadata, a reranker), answers with enforced citations, a streaming web app and load tests are built and measured on a 50K-document subset, on one laptop. It is intentionally not deployed: the aim was to build it correctly and learn from measuring it (D32).
 
 ## How it works today
 
@@ -78,7 +78,7 @@ flowchart LR
 | Fused (Phase 1) | 0.864 | 0.888 | 0.805 | 0.846 | 44 / 55 ms |
 | **Fused, then rerank-3-lite on the top 100, with extra fields and a metadata header** (D23-D25) | **0.941** | **0.955** | **0.954** | **0.917** | **689 ms / 2.2 s** |
 
-On test, the final stack beats BM25 by 12 points of recall@10 (+7.5 to +17.0) and 22 points of MRR. The reranker gives most of it, chiefly on reworded questions (semantic recall@10 0.70 to 0.92), and takes 95% of the search time. Latency excludes the ~350 ms question embedding; the test answer-word column of the last row counts the extra fields in the reference text (E16). Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). Choices and what lost: `DECISIONS.md` D19-D26, `EVALS.md` E7-E16. These are subset numbers. The full 512K-document corpus was not re-run, so the deployed app also searches the subset, and results on the full corpus would be lower (D26).
+On test, the final stack beats BM25 by 12 points of recall@10 (+7.5 to +17.0) and 22 points of MRR. The reranker gives most of it, chiefly on reworded questions (semantic recall@10 0.70 to 0.92), and takes 95% of the search time. Latency excludes the ~350 ms question embedding; the test answer-word column of the last row counts the extra fields in the reference text (E16). Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). Choices and what lost: `DECISIONS.md` D19-D26, `EVALS.md` E7-E16. These are subset numbers. The full 512K-document corpus was not re-run, so the app also searches the subset, and results on the full corpus would be lower (D26).
 
 ### Phase 3: answers with enforced citations
 
@@ -119,6 +119,34 @@ flowchart LR
 
 Prompt-only citations were already 97.7% precise on dev. A second call that finds the exact quote after the answer keeps the answer text unchanged and gives the app snippets for 90% of cited sentences (D27). Faithfulness fell 4 points on test, on questions the route did not touch too. Choices and what lost: `DECISIONS.md` D27-D29, `EVALS.md` E17-E30.
 
+### Phase 4: the app and latency under load
+
+A FastAPI server streams each answer as server-sent events. The page is a chat layout with a conversation sidebar, streamed text, citation chips and a source panel that highlights the exact quote. The request path is async (D31). S2 and both answers start together, and S2 keeps one and cancels the other (A3, D30).
+
+```mermaid
+flowchart LR
+    U[Browser] -->|POST /api/ask| S[FastAPI, async]
+    S --> R[Search: embed, BM25 + k-NN,<br/>RRF, rerank]
+    R --> P[S2 check + plain answer +<br/>candidates answer, in parallel]
+    P -->|S2 picks one,<br/>cancels the other| T[Stream tokens]
+    T --> Q[Quote calls in parallel]
+    Q -->|sources, tokens, answer,<br/>quotes, done| U
+```
+
+| Load test, real APIs, laptop (locust, 300 dev questions) | Questions/s | First token P50 | First token P99 | End to end P99 |
+| --- | ---: | ---: | ---: | ---: |
+| Before A3, 12 users (E31) | 0.95 | 6.8 s | 14.0 s | 23.7 s |
+| A3, 1 user (E32) | 0.11 | 5.7 s | 7.9 s | 15.7 s |
+| A3, 24 users (E32) | 2.56 | 4.5 s | 9.5 s | 24.4 s |
+| Async, 64 users, 30 s steps, fake rerank (E35) | 7.53 | 4.6 s | 8.6 s | 19.9 s |
+
+| Our server alone, paid APIs faked | Questions/s at 96 users | End to end P99 |
+| --- | ---: | ---: |
+| Sync generator in FastAPI's thread pool (E33) | 3.02 | 43.8 s |
+| **Async request path (E34)** | **9.76** | **19.1 s** |
+
+The async server scaled linearly to 16.3 questions/s at 160 users (E34). The first limit with the real APIs is Anthropic's 10M input tokens a minute: about 5.2 questions/s sustained, at 32.2K input tokens per question. Cost is $0.0042 per question (E32). The capacity estimate for 10,000 users and what would fix each limit are in `docs/capacity-and-scale.md`.
+
 ## What we learned so far
 
 - **Search is the bottleneck.** With every needed document in the top 5, 97% of answers are right. With none, 2%. A bigger answering model would not help much.
@@ -153,6 +181,9 @@ uv run python -m enterprise_qa.answering data/cache/retrieval/bm25-full.jsonl --
 uv run python -m enterprise_qa.judge run ANSWERS.jsonl --model gpt-6-luna --dry-run
 
 uv run pytest
+
+# The app (then open http://127.0.0.1:8000). QA_FAKE_APIS=1 runs it with every paid API faked, for $0.
+uv run uvicorn enterprise_qa.server:app --port 8000
 ```
 
 Every stage caches its output, and a ledger stops any call that could pass the spending cap in `config.toml`.

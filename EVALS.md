@@ -20,7 +20,11 @@
 
 **Test, 50K subset** (188 questions, run once at the end of Phase 2, E16): BM25 0.834 → fused 0.888 → final Phase 2 stack **0.955** recall@10, MRR 0.737 → 0.805 → **0.954**.
 
-On the 188 test questions the last row scores 0.888 recall@10 (BM25 0.834), E12.
+On the 188 test questions the last row (E15's stack) scores 0.955 recall@10 and MRR 0.954 (E16); the fused row scores 0.888 (BM25 0.834), E12.
+
+**Answers, test** (E30, final pipeline: A+D quotes, S2 + candidates): correctness 0.815, faithfulness 0.869, citation precision 0.943 (strict, quotes), citation recall 0.751 (E6 baseline: 0.580, 0.889, 0.961, 0.776).
+
+**Latency under load** (real APIs, laptop): E32, A3, 24 users, 2.56 questions/s, ttft P99 9.5 s, total P99 24.4 s. Our server alone, paid APIs faked: 16.3 questions/s at 160 users (E34).
 
 **Answers** (dev split, 300 questions, judged by gpt-6-luna)
 
@@ -1018,7 +1022,7 @@ Routes chosen: normal 190 sufficient, 48 candidates, 27 partial, 18 versions, 17
   - Context precision is the RAGAS form: the mean of precision@i over the ranks of relevant chunks.
   - Compared with the document view (a chunk counts when its document is gold) and a free word-overlap check (a gold-document chunk holding at least 60% of one fact's words).
   - **Context recall (`context_recall`, Gate B's judge):** every fact found in the chunks shown. The judge's refusal report now reads it for chunk-level false refusals.
-- **Cost:** /bin/zsh.52 OpenAI for precision, of which /bin/zsh.26 was lost. The first run discarded every verdict, because the id check did not know the new output type; this is fixed and a test now covers it. Context recall /bin/zsh.20 (in E28). OpenAI total .05.
+- **Cost:** $0.52 OpenAI for precision, of which $0.26 was lost. The first run discarded every verdict, because the id check did not know the new output type; this is fixed and a test now covers it. Context recall $0.20 (in E28). OpenAI total $11.05.
 - **Takeaway:** the document view overstates what was shown.
   - The gold document was in the context for 93.4% of questions, but only 77.6% of answer facts were. Of 251 questions with every gold document shown, 92 lacked a fact and 16 lacked all of them.
   - 30% of the gold-document chunks shown (330 of 1,113) hold nothing the answer needs.
@@ -1253,6 +1257,6 @@ Basic is 0.929 (70) and semantic 0.860 (50).
 - **Tokens:** 32.2K input and 2.0K output per question, in 2,239 calls (4.6 per question). The busiest minute used 8.67M input tokens against the 10M limit.
 - **Takeaway:**
   - **The real APIs match the fakes.** At 48 users: 4.90 against 4.72 questions per second, with the same ttft P99 of 9.0-9.2 s. At 64 users the stages looked as they did at 32. So the real SDK's parsing and the real token events (E33-E34's open points 3 and 4) cost nothing visible up to 7.5 questions per second.
-  - **7.53 per second is above the paper ceiling of about 5.4,** but this is not a contradiction. The token limit is a bucket refilled continuously: a 30 s burst at 7.5 per second used about 7M tokens, which fits in the bucket. Sustained, 7.5 per second needs about 14.5M input tokens a minute and would be refused within a minute or two.
+  - **7.53 per second is above the paper ceiling of about 5.4 (5.2 with this run's 32.2K input tokens per question),** but this is not a contradiction. The token limit is a bucket refilled continuously: a 30 s burst at 7.5 per second used about 7M tokens, which fits in the bucket. Sustained, 7.5 per second needs about 14.5M input tokens a minute and would be refused within a minute or two.
   - **The steps were too short to test a per-minute limit.** Doing that needs steps of 2 minutes or more, at about $1.9 a minute at this rate.
   - 0 retries and 0 errors.

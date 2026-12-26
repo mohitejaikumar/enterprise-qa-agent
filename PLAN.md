@@ -1,10 +1,10 @@
 # Plan
 
-**Current phase:** 4, deploy and measure latency (Phase 3 done)
-**Next gate:** G, latency budget (Phase 4). Gate F done: A+D (D27), plus S2 + candidates (D29). Phase 3 done (E30)
+**Current phase:** done. Phase 4 closed without deploying (D32): the goal was to build it correctly and learn from measuring it.
+**Next gate:** none. Open: the permissions write-up.
 **Phase 3 baseline:** E17 (correctness 0.810, faithfulness 0.910, citation precision 0.977, citation recall 0.812). With D's quotes: 90.2% of cited sentences fully quoted (E21).
 
-**Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and deploy with measured P95/P99 latency. See `DECISIONS.md` D8.
+**Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and measure P95/P99 latency under load. See `DECISIONS.md` D8; deployment was dropped in D32.
 **Budget caps:** $25 Anthropic, $15 OpenAI. See `scripts/estimate_budget.py`.
 
 ## Phase 0: Data, baseline and eval harness
@@ -46,12 +46,15 @@
 - [x] Five interview questions, model answers written (`docs/interview-phase-3.md`)
 - [x] Answer regression suite: 212 dev questions pass^5, bar 0.931 (E25, `answer_suite`). Spec was: dev questions that pass 5 out of 5 runs (pass^5), copied, not moved, from the dev set. Judged on the suite's pass rate, not on single failures. Run by hand before large changes, not on every push, because each run costs money
 
-## Phase 4: Deploy and measure latency
-- [x] Full-corpus gate (D26): the owner chose to deploy the 50K subset with the gap stated, with no full run (2026-12-25)
+## Phase 4: The app and latency (not deployed, D32)
+- [x] Full-corpus gate (D26): the owner chose to serve the 50K subset with the gap stated, with no full run (2026-12-25)
 - [x] FastAPI backend, web UI with clickable citations, streaming; snippets arrive after the answer (D27), long answers split across parallel quote calls (`pipeline.py`, `server.py`, `web/index.html`). Smoke run, 3 dev questions: first token P50 8.0 s, answer 9.0 s, end to end 11.1 s, $0.003 each
 - [x] Load test (E31): step load, usable capacity 8 users (0.69 questions/s), stopped on ttft P99 14.0 s at 12 users with no resource saturated (`docs/capacity.md`)
 - [x] **Gate G, latency budget (D30):** A3, with S2 and both answers started together. E32: every step to 24 users passed, ttft P99 7.7-9.9 s, 2.56 questions/s, $0.0042 per question
-- [ ] **Gate G, host:** choose where to deploy
+- [x] Async request path (D31): E34, our server alone scales linearly to 16.3 questions/s with the paid APIs faked; E35, real Anthropic matches the fakes up to 7.53 questions/s in 30 s bursts
+- [x] Capacity estimate for 10,000 users × 10 questions a day (`docs/capacity-and-scale.md`)
+- [x] **Gate G, host:** not deployed, by the owner's choice (D32, 2026-12-26)
+- [x] Web UI: a chat layout with a conversation sidebar (kept in the browser), streamed answers, citation chips and a source panel (`web/index.html`)
 - [ ] Permissions: build a demo or write it up (open)
 
 Every phase ends with a test-set run, five interview questions, and an updated `RESUME.md`.
