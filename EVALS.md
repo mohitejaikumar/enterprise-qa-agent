@@ -1241,7 +1241,7 @@ Basic is 0.929 (70) and semantic 0.860 (50).
 - **Config:** the async app (E34) with real Anthropic and real Voyage embed. Only the reranker is a stand-in, which keeps the fused order after a recorded wait, so no Voyage rerank tokens are spent.
   - The steps were 32 → 48 → 64 users, 30 s each.
   - Same stop rule (ttft P99 ≤ 12 s, errors ≤ 1%), 300 dev questions.
-- **Cost:** Anthropic $1.92 for 486 questions ($0.0039 each). That is just above the $1.85 worst case quoted. Voyage rerank: 0 tokens. Anthropic total: $18.34 of $25.
+- **Cost:** Anthropic $2.06 in the ledger ($1.92 in the request log for 486 finished questions, $0.0039 each; the gap is likely requests cut off when locust stopped, billed but never logged). That is above the $1.85 worst case quoted. Voyage rerank: 0 tokens. Anthropic total: $18.34 of $25.
 - **Results (client side, seconds):**
 
   | users | finished | per s | errors | ttft P50 | ttft P95 | ttft P99 | total P95 | total P99 | retries | result |

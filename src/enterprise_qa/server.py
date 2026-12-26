@@ -9,8 +9,8 @@
     GET  /                  web/index.html
 
 Startup loads the chunks and connects to OpenSearch, Anthropic and Voyage (Pipeline.load);
-it takes about a minute. The pipeline is synchronous, so FastAPI runs each stream in its
-thread pool.
+it takes about a minute. The pipeline is async (D31), so a stream holds no pool thread while
+it waits.
 """
 
 import os
