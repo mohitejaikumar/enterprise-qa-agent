@@ -38,14 +38,14 @@ class Ask(BaseModel):
     tag: str = Field(default="", max_length=40)
 
 
-def examples() -> list[str]:
-    """The first dev question of each type, so the page shows the range the eval covers."""
+def examples() -> list[tuple[str, str]]:
+    """(type, question): the first dev question of each type, to show the range the eval covers."""
     dev = set(load_split()["dev"])
     first: dict[str, str] = {}
     for q in load_questions():
         if q.question_id in dev and q.question_type in EXAMPLE_TYPES:
             first.setdefault(q.question_type, q.question)
-    return [first[t] for t in EXAMPLE_TYPES if t in first]
+    return [(t, first[t]) for t in EXAMPLE_TYPES if t in first]
 
 
 state: dict[str, Any] = {}
@@ -87,7 +87,8 @@ async def ask(body: Ask) -> AsyncIterator[ServerSentEvent]:
 
 @app.get("/api/examples")
 def get_examples() -> dict[str, list[str]]:
-    return {"questions": state["examples"]}
+    pairs = state["examples"]
+    return {"questions": [q for _, q in pairs], "types": [t for t, _ in pairs]}
 
 
 @app.get("/api/doc/{doc_id}")
