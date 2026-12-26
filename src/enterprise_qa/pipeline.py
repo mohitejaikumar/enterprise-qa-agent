@@ -29,6 +29,7 @@ from typing import Any, Protocol
 
 import anthropic
 
+from enterprise_qa import retries
 from enterprise_qa.answering import (
     MAX_PROMPT_TOKENS,
     NO_ANSWER,
@@ -206,9 +207,10 @@ class Pipeline:
                         yield text
                     return stream.get_final_message()
             except (anthropic.RateLimitError, anthropic.OverloadedError,
-                    anthropic.ServiceUnavailableError):  # fmt: skip
+                    anthropic.ServiceUnavailableError) as e:  # fmt: skip
                 if sent or wait is None:
                     raise
+                retries.note("anthropic", str(request.get("model")), e.status_code, wait)
                 time.sleep(wait)
         raise AssertionError("unreachable")
 

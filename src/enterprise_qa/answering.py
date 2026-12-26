@@ -35,6 +35,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel
 from tqdm import tqdm
 
+from enterprise_qa import retries
 from enterprise_qa.bm25 import read_subset
 from enterprise_qa.chunk_eval import fill_budget
 from enterprise_qa.chunking import STRATEGIES, Chunk, load_chunks
@@ -431,7 +432,9 @@ def call_model(
         ) as e:
             if wait is None:
                 raise
-            time.sleep(max(wait, float(e.response.headers.get("retry-after", 0))))
+            wait = max(wait, float(e.response.headers.get("retry-after", 0)))
+            retries.note("anthropic", str(request.get("model")), e.status_code, wait)
+            time.sleep(wait)
     raise AssertionError("unreachable")
 
 

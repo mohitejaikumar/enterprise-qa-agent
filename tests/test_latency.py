@@ -115,3 +115,39 @@ def test_parse_sse_events_comments_and_multiline_data():
 def test_parse_sse_keeps_spaces_after_the_first_and_colons_in_data():
     stream = ["event:token", 'data:  {"text": " a: b"}', ""]
     assert list(latency.parse_sse(stream)) == [("token", ' {"text": " a: b"}')]
+
+
+def test_a_step_passes_within_the_target_and_fails_above_it():
+    ttfts = [8000.0] * 99 + [11000.0]
+    ok = latency.ramp_step(4, 120, ttfts, [11000.0] * 100, 0, 12000, 0.01)
+    assert ok["passed"] and ok["finished"] == 100 and ok["per_s"] == 100 / 120
+
+    slow = latency.ramp_step(4, 120, [8000.0] * 98 + [15000.0] * 2, [11000.0] * 100, 0, 12000, 0.01)
+    assert not slow["passed"] and "ttft P99" in slow["why"]
+
+
+def test_a_step_fails_on_errors_even_when_fast():
+    row = latency.ramp_step(8, 120, [5000.0] * 98, [9000.0] * 98, 2, 12000, 0.01)
+    assert row["error_rate"] == 0.02 and not row["passed"] and "errors" in row["why"]
+
+
+def test_a_step_where_nothing_started_fails():
+    row = latency.ramp_step(16, 120, [], [], 3, 12000, 0.01)
+    assert not row["passed"] and row["ttft_p99"] is None
+    assert "| 16 | 3 |" in latency.format_ramp([row | {"retries": {}}])
+
+
+def test_retries_are_counted_inside_the_window_only(tmp_path):
+    from enterprise_qa import retries
+
+    log = tmp_path / "retries.jsonl"
+    retries.note("voyage", "rerank-3-lite", 429, 1, path=log)
+    retries.note("voyage", "rerank-3-lite", 429, 2, path=log)
+    retries.note("anthropic", "claude-haiku-5-5", 529, 1, path=log)
+    stamps = [json.loads(line)["at"] for line in log.read_text().splitlines()]
+    assert latency.count_retries(log, stamps[0], "9999") == {
+        "voyage/rerank-3-lite": 2,
+        "anthropic/claude-haiku-5-5": 1,
+    }
+    assert latency.count_retries(log, "0000", stamps[0]) == {}
+    assert latency.count_retries(tmp_path / "missing.jsonl", "0000", "9999") == {}

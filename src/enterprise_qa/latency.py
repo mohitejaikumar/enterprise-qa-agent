@@ -144,6 +144,77 @@ def format_counts(summary: dict) -> str:
     )
 
 
+def ramp_step(
+    users: int,
+    seconds: float,
+    ttfts: Sequence[float],
+    totals: Sequence[float],
+    failed: int,
+    target_ms: float,
+    max_error_rate: float,
+) -> dict:
+    """Judge one step of a step load test on the requests that finished while it ran.
+
+    It passes when the P99 time to first token is within the target and the share of failed
+    requests is within the limit. `totals` holds only the requests that succeeded.
+    """
+    finished = len(totals) + failed
+    row: dict = {
+        "users": users,
+        "finished": finished,
+        "per_s": finished / seconds if seconds else 0.0,
+        "errors": failed,
+        "error_rate": failed / finished if finished else 0.0,
+    }
+    for name, values in (("ttft", ttfts), ("total", totals)):
+        for p in (50, 95, 99):
+            row[f"{name}_p{p}"] = percentile(values, p) if values else None
+    if not ttfts:
+        row["passed"], row["why"] = False, "no answer started in this step"
+    elif row["ttft_p99"] > target_ms:
+        row["passed"], row["why"] = False, f"ttft P99 {row['ttft_p99']:,.0f} ms > {target_ms:,.0f}"
+    elif row["error_rate"] > max_error_rate:
+        row["passed"], row["why"] = False, f"errors {row['error_rate']:.1%} > {max_error_rate:.0%}"
+    else:
+        row["passed"], row["why"] = True, ""
+    return row
+
+
+def format_ramp(rows: Sequence[dict]) -> str:
+    def s(v: float | None) -> str:
+        return "-" if v is None else f"{v / 1000:.1f}"
+
+    lines = [
+        "| users | finished | per s | errors | ttft P50 | ttft P95 | ttft P99 | total P95 "
+        "| total P99 | retries | result |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|",
+    ]
+    for r in rows:
+        retried = ", ".join(f"{k} {v}" for k, v in r.get("retries", {}).items()) or "-"
+        result = "pass" if r["passed"] else f"stop: {r['why']}"
+        lines.append(
+            f"| {r['users']} | {r['finished']} | {r['per_s']:.2f} | {r['errors']} "
+            f"| {s(r['ttft_p50'])} | {s(r['ttft_p95'])} | {s(r['ttft_p99'])} "
+            f"| {s(r['total_p95'])} | {s(r['total_p99'])} | {retried} | {result} |"
+        )
+    return "\n".join(lines)
+
+
+def count_retries(path: Path, start: str, end: str) -> dict[str, int]:
+    """Retries per provider/model logged in [start, end), both ISO times in UTC."""
+    if not path.exists():
+        return {}
+    found: Counter[str] = Counter()
+    for line in path.read_text().splitlines():
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue  # a line still being written
+        if start <= row["at"] < end:
+            found[f"{row['provider']}/{row['model']}"] += 1
+    return dict(found.most_common())
+
+
 def report(path: Path, tag: str | None, out: Path) -> None:
     if not path.exists():
         raise SystemExit(f"{path} is missing: run the server and send it requests first")

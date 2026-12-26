@@ -24,6 +24,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
+from enterprise_qa import retries
 from enterprise_qa.chunk_eval import DEPTH, Ranking, score_ranking
 from enterprise_qa.chunking import Chunk, load_chunks
 from enterprise_qa.config import ROOT, load_config
@@ -216,7 +217,9 @@ class VoyageReranker:
         for attempt in range(10):
             response = self.client.post(self.URL, json=body)
             if response.status_code == 429 or response.status_code >= 500:
-                time.sleep(min(60, 2**attempt))
+                wait = min(60, 2**attempt)
+                retries.note("voyage", self.model, response.status_code, wait)
+                time.sleep(wait)
                 continue
             if response.is_error:  # the body names the problem and never holds the key
                 raise SystemExit(f"Voyage {response.status_code}: {response.text[:300]}")

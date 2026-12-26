@@ -25,6 +25,7 @@ from typing import Literal
 
 import numpy as np
 
+from enterprise_qa import retries
 from enterprise_qa.chunk_eval import (
     DEPTH,
     Ranking,
@@ -160,7 +161,9 @@ class VoyageEmbedder:
         for attempt in range(10):
             response = self.client.post(self.URL, json=body)
             if response.status_code == 429 or response.status_code >= 500:
-                time.sleep(min(60, 2**attempt))
+                wait = min(60, 2**attempt)
+                retries.note("voyage", self.model.name, response.status_code, wait)
+                time.sleep(wait)
                 continue
             if response.is_error:  # the body names the problem and never holds the key
                 raise SystemExit(f"Voyage {response.status_code}: {response.text[:300]}")
