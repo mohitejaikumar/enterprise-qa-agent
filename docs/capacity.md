@@ -7,7 +7,7 @@ The method:
 4. Fix it, then recalculate, because the bottleneck moves.
 5. Load test, and stop where P99 crosses the target. That is the usable capacity.
 
-This is the paper version (steps 1-3), done on 2026-12-26. The step load test that checks it comes next. Every resource is counted per question asked to the app (one `POST /api/ask`).
+Steps 1-3 were done on paper on 2026-12-26. The step load test (step 5) ran the same day; its result is at the end and in EVALS.md E31. Every resource is counted per question asked to the app (one `POST /api/ask`).
 
 ## What one question uses
 
@@ -71,3 +71,13 @@ By Little's law, that rate is reached at about 1.35 × 13.7 ≈ 18 users each as
 - **CPU** for fusion, header building and JSON. It is not measured; the load test shows whether it matters.
 - **Short bursts.** Token limits are refilled continuously, so bursts can be refused before the per-minute average reaches the limit.
 - **The deployed host.** The outside API ceilings travel with us. The thread pools and OpenSearch numbers must be worked out again on the host's cores and memory.
+
+## Step 5: the load test (E31)
+
+**Usable capacity on the laptop: 8 users at once, 0.69 questions per second.** The test stopped at 12 users (0.95 questions per second), where the ttft P99 was 14.0 s against the 12 s target.
+
+**The paper analysis was right about throughput and wrong about what limits us.**
+- No ceiling was reached. There were 0 retries, so no 429 came from Voyage or Anthropic, and the P50 stayed flat.
+- The limit is the latency tail of the two Anthropic calls before the first token (S2 and the answer). It sits close to 12 s even at 2 users (P99 11.8 s).
+
+So the next fix is cutting time held per question, which is Gate G. Once the tail is under the target, the throughput ceilings in the table above come back into play, starting with rerank tokens at 1.35 per second.

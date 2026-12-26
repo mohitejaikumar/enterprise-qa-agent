@@ -1098,3 +1098,37 @@ Basic is 0.929 (70) and semantic 0.860 (50).
 - `qst_0184` (wrong full answer): the deep-dive date and time come from another meeting.
 - `qst_0466` (lost on the candidates route): it names Marcus Chen as captain, then says the thread does not establish that he organises practices, so the judge reads the answer as incomplete.
 - `qst_0021` (unsupported sentence): "the 3-business-day figure applies here" assumes the role is a high-risk tool, which the handbook does not establish.
+
+### E31. Step load test: capacity on the laptop (2026-12-26, `90fd53e`, `locustfile.py` with `QA_STEPS`)
+
+- **Config:**
+  - The Phase 4 app as built (`0e189f8`), with one uvicorn worker and OpenSearch in Docker, on a 12-core laptop.
+  - Locust ran on the same machine, as a closed loop with wait 0.
+  - It cycled through the 300 dev questions. Never the test split.
+  - The users rose 1 → 2 → 4 → 8 → 12 → 16 → 20 → 24, with 120 s per step.
+  - A step failed when the client-side ttft P99 of the requests finished in it was over 12 s, or when more than 1% of them failed (target A, chosen by the owner).
+  - Method and the ceilings worked out beforehand: `docs/capacity.md`.
+- **Cost:** Anthropic $0.90 for 276 requests. Voyage $0, using 14.3M of the free rerank tokens.
+- **Results (client side, seconds):**
+
+  | users | finished | per s | errors | ttft P50 | ttft P95 | ttft P99 | total P95 | total P99 | retries | result |
+  |---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+  | 1 | 10 | 0.08 | 0 | 7.7 | 9.0 | 9.2 | 19.2 | 21.4 | - | pass |
+  | 2 | 20 | 0.17 | 0 | 7.7 | 10.4 | 11.8 | 20.2 | 21.6 | - | pass |
+  | 4 | 49 | 0.41 | 0 | 6.2 | 10.0 | 11.3 | 17.7 | 19.7 | - | pass |
+  | 8 | 83 | 0.69 | 0 | 7.1 | 10.9 | 11.8 | 18.7 | 20.1 | - | pass |
+  | 12 | 114 | 0.95 | 1 | 6.8 | 12.2 | 14.0 | 21.7 | 23.7 | - | stop |
+
+- **Stage P95 from the server log, 1 user → 12 users (ms):**
+  - retrieve 3,243 → 2,390. It got faster: knn P50 went from 167 to 18 ms and bm25 from 148 to 42 ms once OpenSearch was warm.
+  - S2 4,549 → 6,657.
+  - answer 6,516 → 8,538.
+  - quotes 7,810 → 7,510.
+- **Takeaway:**
+  - **Usable capacity on this setup is 8 users, about 0.69 questions per second.**
+  - **No resource was saturated where the test stopped.** There were 0 retries: no 429s from Voyage or Anthropic, so the predicted bottleneck (rerank tokens per minute, 1.35 per second) was never reached. The P50 stayed flat at 6.2-7.7 s, so nothing was queueing. The stop came from the tail of the two Anthropic calls before the first token, S2 and the answer, which grew from 1 to 12 users. The ttft P99 was already 11.8 s at 2 users. So the 12 s target sits just above the design's own tail, not above a load limit.
+  - **P99 over about 100 requests is the slowest 1-2 requests.** The step from 8 to 12 users is partly noise.
+  - **What to fix is latency, not throughput.** The two serial Anthropic calls before the first token are the place to cut (Gate G).
+- **Failures:**
+  - 1 of 276 requests failed. "What is the complete SOP Redwood Inference must follow to enable customer-managed audit l…" ended with `stop_reason: max_tokens`, at 4,000 output tokens. It is a long-answer case like the truncated answers in E30, not a load effect.
+  - Slowest at 12 users: answer 13.4 s (max) and S2 9.6 s (max), both Anthropic call time.
