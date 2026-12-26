@@ -226,9 +226,18 @@ def routed_calls_path(answers: Path) -> Path:
     return answers.with_name(f"{answers.stem}.routed-calls.jsonl")
 
 
+def corpus_of(answers_path: Path) -> tuple[str, dict[str, str]]:
+    """Chunk set and headers of a run; `retrieve run --corpus full` runs are named full-* (E37)."""
+    if answers_path.name.startswith("full-"):
+        from enterprise_qa.full_corpus import FULL, full_headers
+
+        return FULL, full_headers()
+    return CHUNKS, headers()
+
+
 def check_all(answers_path: Path, workers: int, dry_run: bool) -> Path:
     questions = {q.question_id: q.question for q in load_questions()}
-    heads = headers()
+    _, heads = corpus_of(answers_path)
 
     def build(answer: Answer, model: str, effort: str) -> dict[str, Any]:
         return s2_request(questions[answer.question_id], answer.context, heads, model, effort)
@@ -252,10 +261,10 @@ def answer_all(
     answers = read_jsonl(answers_path, Answer)
     rows = read_rows(s2_path(answers_path), S2Row)
     questions = {q.question_id: q for q in load_questions()}
-    heads = headers()
+    chunk_set, heads = corpus_of(answers_path)
     wanted = {doc for a in answers.values() for c in a.context for doc in [c.doc_id]}
     by_doc: dict[str, list[Chunk]] = {}
-    for c in load_chunks(CHUNKS):
+    for c in load_chunks(chunk_set):
         if c.doc_id in wanted:
             by_doc.setdefault(c.doc_id, []).append(c)
     for doc in by_doc.values():

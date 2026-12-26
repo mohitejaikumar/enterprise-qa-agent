@@ -737,7 +737,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     some = parser.add_mutually_exclusive_group()
     some.add_argument("--limit", type=int, metavar="N", help="only the first N questions")
     some.add_argument("--ids", type=Path, metavar="FILE", help="question ids, one per line")
-    parser.add_argument("--chunks", choices=sorted(STRATEGIES), help="the run ranks these chunks")
+    parser.add_argument("--chunks", choices=sorted([*STRATEGIES, "blocks-400-extras-full"]),
+                        help="the run ranks these chunks (-full: all documents, E37)")  # fmt: skip
     parser.add_argument("--budget", type=int, help="context tokens, with --chunks (config default)")
     parser.add_argument(
         "--style", choices=sorted(STYLES), default="markers", help="how to cite (with --chunks)"

@@ -1,13 +1,15 @@
 """The chosen retrieval stack (D20-D25), one call per question, as the app will run it.
 
-    uv run python -m enterprise_qa.retrieve run --split dev
+    uv run python -m enterprise_qa.retrieve run --split dev [--corpus full]
     uv run python -m enterprise_qa.retrieve check --split dev
 
 For each question: embed it with voyage-4-lite; BM25 over metadata header + title + text and
 HNSW k-NN, top 300 each; plain RRF; rerank-3-lite reads header + title + text of the fused top
 100. Unlike the experiment modules, this runs every question of a split, including those
 without gold documents, which Phase 3 needs for "I don't know". Rankings and per-step latency
-go to data/cache/retrieve/SPLIT.jsonl; a rerun skips questions already done.
+go to data/cache/retrieve/SPLIT.jsonl; a rerun skips questions already done. `--corpus full`
+searches all 511,962 documents with the same stack (full_corpus.py, E37) and writes
+full-SPLIT.jsonl.
 
 `check` compares the rankings with the experiment's cached ones (E15, E16), which embedded the
 questions in one batch instead of one at a time.
@@ -53,15 +55,23 @@ class Retrieved(BaseModel):
 class Retriever:
     """Holds the clients, chunks and headers, so each question costs only its searches."""
 
-    def __init__(self) -> None:
+    def __init__(self, corpus: str = "subset") -> None:
         from dotenv import load_dotenv
 
         load_dotenv(ROOT / ".env")
         self.client = connect()
-        self.chunks = {c.chunk_id: c for c in load_chunks(BASE)}
-        self.heads = headers()
-        self.keyword = f"chunks-{BASE}-meta"
-        self.vector = f"vectors-{BASE}-{PRECISION}"
+        if corpus == "full":
+            from enterprise_qa import full_corpus
+
+            self.chunks = {c.chunk_id: c for c in load_chunks(full_corpus.FULL)}
+            self.heads = full_corpus.full_headers()
+            self.keyword = full_corpus.keyword_index_name()
+            self.vector = full_corpus.vector_index_name()
+        else:
+            self.chunks = {c.chunk_id: c for c in load_chunks(BASE)}
+            self.heads = headers()
+            self.keyword = f"chunks-{BASE}-meta"
+            self.vector = f"vectors-{BASE}-{PRECISION}"
         for index, fix in (
             (self.keyword, "meta_eval run"),
             (self.vector, f"stack_eval build --chunks {BASE}"),
@@ -213,24 +223,28 @@ def split_all(split: str) -> list[Question]:
     return [q for q in load_questions() if q.question_id in ids]
 
 
-def load(split: str) -> dict[str, Retrieved]:
-    path = cache() / f"{split}.jsonl"
+def run_file(split: str, corpus: str = "subset") -> Path:
+    return cache() / (f"full-{split}.jsonl" if corpus == "full" else f"{split}.jsonl")
+
+
+def load(split: str, corpus: str = "subset") -> dict[str, Retrieved]:
+    path = run_file(split, corpus)
     if not path.exists():
         return {}
     rows = (Retrieved.model_validate_json(line) for line in path.read_text().splitlines())
     return {r.question_id: r for r in rows}
 
 
-def run(split: str) -> None:
+def run(split: str, corpus: str = "subset") -> None:
     questions = split_all(split)
-    done = load(split)
+    done = load(split, corpus)
     todo = [q for q in questions if q.question_id not in done]
     if not todo:
         print(f"{split}: all {len(questions)} questions already retrieved")
         return
-    retriever = Retriever()
+    retriever = Retriever(corpus)
     retriever.search(todo[0].question)  # warm-up, untimed
-    path = cache() / f"{split}.jsonl"
+    path = run_file(split, corpus)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as out:
         for i, q in enumerate(todo, start=1):
@@ -293,8 +307,9 @@ def main() -> None:
     for name in ("run", "check"):
         command = commands.add_parser(name)
         command.add_argument("--split", default="dev", choices=("dev", "test"))
+    commands.choices["run"].add_argument("--corpus", default="subset", choices=("subset", "full"))
     args = cli.parse_args()
-    run(args.split) if args.command == "run" else check(args.split)
+    run(args.split, args.corpus) if args.command == "run" else check(args.split)
 
 
 if __name__ == "__main__":

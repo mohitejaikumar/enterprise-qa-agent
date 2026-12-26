@@ -1,0 +1,255 @@
+"""The chosen stack on all 511,962 documents (EVALS E37), next to the 50K subset's numbers.
+
+    uv run python -m enterprise_qa.full_corpus embed     # Voyage: paid past the free tokens
+    uv run python -m enterprise_qa.full_corpus index-keyword   # BM25 with the metadata header
+    uv run python -m enterprise_qa.full_corpus index-vectors   # HNSW fp16, after embed
+    uv run python -m enterprise_qa.retrieve run --split dev --corpus full   # then --split test
+    uv run python -m enterprise_qa.full_corpus report --split dev
+
+`embed` reuses the subset's vectors for every chunk whose id and text match (209,155) and
+embeds the rest with voyage-4-lite, saving every 10,000 chunks so an interrupted run resumes
+where it stopped. Vectors are kept as float16 in one memory-mapped file (2.1M x 1024 is 4.4 GB),
+since the index stores them at fp16 anyway. The subset's own indices are not touched.
+"""
+
+import argparse
+import time
+from pathlib import Path
+
+import numpy as np
+
+from enterprise_qa.chunking import Chunk, load_chunks
+from enterprise_qa.config import ROOT, load_config
+from enterprise_qa.embed_eval import MODELS, embedder
+from enterprise_qa.meta_eval import BASE
+
+FULL = f"{BASE}-full"
+SAVE_EVERY = 10_000
+
+
+def vector_dir() -> Path:
+    return load_config().paths.cache / "vectors"
+
+
+def vectors_path(model: str) -> Path:
+    return vector_dir() / f"{FULL}--{model}.f16.npy"
+
+
+def reuse_rows(chunks: list[Chunk], model: str) -> tuple[np.ndarray, np.ndarray]:
+    """Row of each chunk in the subset's vectors, or -1 when it must be embedded."""
+    base = load_chunks(BASE)
+    known = {c.chunk_id: (c.text, row) for row, c in enumerate(base)}
+    rows = np.full(len(chunks), -1, dtype=np.int64)
+    for i, c in enumerate(chunks):
+        text, row = known.get(c.chunk_id, ("", -1))
+        if row >= 0 and text == c.text:
+            rows[i] = row
+    return rows, np.flatnonzero(rows < 0)
+
+
+def embed() -> Path:
+    from dotenv import load_dotenv
+
+    model = MODELS[load_config().embedding.model]
+    out = vectors_path(model.name)
+    if out.exists():
+        print(f"{out} exists")
+        return out
+    chunks = load_chunks(FULL)
+    rows, missing = reuse_rows(chunks, model.name)
+    tokens = sum(chunks[i].tokens for i in missing)
+    print(f"{FULL}: {len(chunks):,} chunks; reusing {len(chunks) - len(missing):,}, "
+          f"embedding {len(missing):,} (~{tokens / 1e6:.1f}M tokens)", flush=True)  # fmt: skip
+    load_dotenv(ROOT / ".env")
+    encoder = embedder(model)
+    parts = vector_dir() / f"{FULL}--{model.name}.parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    start, done = time.perf_counter(), 0
+    for first in range(0, len(missing), SAVE_EVERY):
+        part = parts / f"{first:08d}.npy"
+        if part.exists():
+            continue
+        batch = [chunks[i] for i in missing[first : first + SAVE_EVERY]]
+        vectors = encoder.encode([c.titled for c in batch], [c.tokens + 20 for c in batch])
+        if not np.isfinite(vectors).all() or len(vectors) != len(batch):
+            raise SystemExit(f"bad vectors in the part starting at {first}")
+        np.save(part, vectors.astype(np.float16))
+        done += sum(c.tokens for c in batch)
+        seconds = time.perf_counter() - start
+        used = encoder.used() / 1e6
+        print(f"{min(first + SAVE_EVERY, len(missing)):,} of {len(missing):,} chunks, "
+              f"{seconds / 60:.0f} min, {done / seconds * 60 / 1e6:.1f}M tokens/min, "
+              f"{used:.1f}M {model.name} tokens used in all", flush=True)  # fmt: skip
+
+    base = np.load(vector_dir() / f"{BASE}--{model.name}.npy", mmap_mode="r")
+    tmp = out.with_name(f"{out.stem}.tmp.npy")
+    matrix = np.lib.format.open_memmap(
+        tmp, mode="w+", dtype=np.float16, shape=(len(chunks), base.shape[1])
+    )
+    have = np.flatnonzero(rows >= 0)
+    matrix[have] = base[rows[have]].astype(np.float16)
+    for first in range(0, len(missing), SAVE_EVERY):
+        matrix[missing[first : first + SAVE_EVERY]] = np.load(parts / f"{first:08d}.npy")
+    matrix.flush()
+    del matrix
+    tmp.replace(out)
+    for part in parts.glob("*.npy"):
+        part.unlink()
+    parts.rmdir()
+    print(f"wrote {out}")
+    return out
+
+
+def keyword_index_name() -> str:
+    return f"chunks-{FULL}-meta"
+
+
+def vector_index_name() -> str:
+    from enterprise_qa.stack_eval import PRECISION
+
+    return f"vectors-{FULL}-{PRECISION}"
+
+
+def full_headers() -> dict[str, str]:
+    """The metadata header of every document (meta_eval.header), built once and cached."""
+    import json
+
+    from enterprise_qa.meta_eval import cache, header
+    from enterprise_qa.parsing.run import iter_parsed
+
+    path = cache() / "headers-full.json"
+    if path.exists():
+        return json.loads(path.read_text())
+    out = {doc.doc_id: header(doc) for doc in iter_parsed()}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(out) + "\n")
+    return out
+
+
+def index_keyword() -> None:
+    """BM25 over header + title + text, as the subset's `chunks-blocks-400-extras-meta`."""
+    from opensearchpy.helpers import streaming_bulk
+    from tqdm import tqdm
+
+    from enterprise_qa.bm25 import INDEX_BODY, connect
+    from enterprise_qa.meta_eval import with_header
+
+    chunks, heads = load_chunks(FULL), full_headers()
+    client, index = connect(), keyword_index_name()
+    if client.indices.exists(index=index) and client.count(index=index)["count"] == len(chunks):
+        print(f"{index} holds all {len(chunks):,} chunks")
+        return
+    client.indices.delete(index=index, ignore_unavailable=True)
+    body = {**INDEX_BODY, "settings": {"index": {**INDEX_BODY["settings"]["index"],
+                                                 "refresh_interval": "-1"}}}  # fmt: skip
+    client.indices.create(index=index, body=body)
+    actions = (
+        {"_index": index, "_id": c.chunk_id, "_source": {"text": with_header(c, heads)}}
+        for c in chunks
+    )
+    for _ in tqdm(streaming_bulk(client, actions, chunk_size=2_000, request_timeout=600),
+                  total=len(chunks), unit="chunk", mininterval=30):  # fmt: skip
+        pass  # raises on any failure
+    client.indices.put_settings(index=index, body={"index": {"refresh_interval": "1s"}})
+    client.indices.refresh(index=index, request_timeout=3600)
+    client.indices.forcemerge(index=index, max_num_segments=1, request_timeout=7200)
+    if (count := client.count(index=index)["count"]) != len(chunks):
+        raise SystemExit(f"{index} holds {count:,} chunks, expected {len(chunks):,}")
+    print(f"{index}: {count:,} chunks")
+
+
+def index_vectors() -> None:
+    """HNSW fp16 with the subset's settings (D22), from the memory-mapped vectors."""
+    from enterprise_qa.stack_eval import PRECISION
+    from enterprise_qa.store_eval import chunk_sources, load_opensearch
+
+    model = load_config().embedding.model
+    chunks = load_chunks(FULL)
+    vectors = np.load(vectors_path(model), mmap_mode="r")
+    if len(vectors) != len(chunks):
+        raise SystemExit(f"{len(vectors):,} vectors for {len(chunks):,} chunks")
+    load_opensearch(chunks, chunk_sources(chunks), vectors, FULL, (PRECISION,))
+
+
+REPORT_METRICS = ("recall@10", "mrr", "facts in 5000")
+
+
+def retrieval_report(split: str) -> dict:
+    """The served stack (`retrieve run`) on the subset and on the full corpus, same questions."""
+    import json
+
+    from enterprise_qa.rerank_eval import Scorer
+    from enterprise_qa.retrieval_metrics import bootstrap_means, percentile
+    from enterprise_qa.retrieve import load
+    from enterprise_qa.stack_eval import split_questions
+
+    subset_runs, full_runs = load(split), load(split, "full")
+    if not full_runs:
+        raise SystemExit(f"no full-corpus run for {split}: `retrieve run --corpus full`")
+    scores = {}
+    for corpus, chunks, runs in (("subset", BASE, subset_runs), ("full", FULL, full_runs)):
+        scorer = Scorer(chunks, "whole-extras", split)
+        scores[corpus] = scorer.score({q.question_id: runs[q.question_id].chunk_ids
+                                       for q in scorer.questions})  # fmt: skip
+    ids = list(scores["full"])
+    gaps = [{m: scores["full"][q][m] - scores["subset"][q][m] for m in REPORT_METRICS} for q in ids]
+    delta = bootstrap_means(gaps, 2_000, 0)
+    means = {c: {m: sum(s[q][m] for q in ids) / len(ids) for m in REPORT_METRICS}
+             for c, s in scores.items()}  # fmt: skip
+    latency = {
+        c: {step: {p: percentile([r.latency_ms[step] for r in runs.values()], p)
+                   for p in (50, 95, 99)} for step in ("bm25", "knn", "rerank", "total")}
+        for c, runs in (("subset", subset_runs), ("full", full_runs))
+    }  # fmt: skip
+    print(f"\n### {split}: {len(ids)} questions with gold documents\n")
+    print("| Corpus | Recall@10 | MRR | Facts in 5,000 |\n| --- | ---: | ---: | ---: |")
+    for c in ("subset", "full"):
+        print(f"| {c} | " + " | ".join(f"{means[c][m]:.3f}" for m in REPORT_METRICS) + " |")
+    print("| full − subset, 95% paired | " + " | ".join(
+        f"{delta[m].mean:+.3f} ({delta[m].low:+.3f} to {delta[m].high:+.3f})"
+        for m in REPORT_METRICS) + " |")  # fmt: skip
+    print("\n| Step, P50 / P95 / P99 ms | subset | full |\n| --- | --- | --- |")
+    for step in ("bm25", "knn", "rerank", "total"):
+        cells = [" / ".join(f"{latency[c][step][p]:,.0f}" for p in (50, 95, 99))
+                 for c in ("subset", "full")]  # fmt: skip
+        print(f"| {step} | {cells[0]} | {cells[1]} |")
+    by_type: dict[str, dict[str, list[float]]] = {}
+    for q in split_questions(split):
+        if q.question_id in scores["full"]:
+            t = by_type.setdefault(q.question_type, {"subset": [], "full": []})
+            for c in ("subset", "full"):
+                t[c].append(scores[c][q.question_id]["recall@10"])
+    print("\nRecall@10 by question type (subset → full, n):")
+    for t, v in sorted(by_type.items()):
+        print(f"- {t}: {np.mean(v['subset']):.3f} → {np.mean(v['full']):.3f} ({len(v['full'])})")
+    result = {"split": split, "n": len(ids), "means": means,
+              "delta": {m: delta[m].model_dump() for m in REPORT_METRICS}, "latency_ms": latency,
+              "by_type": {t: {c: float(np.mean(x)) for c, x in v.items()}
+                          for t, v in by_type.items()}}  # fmt: skip
+    out = load_config().paths.cache / "metrics" / f"full-corpus-{split}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
+def main() -> None:
+    cli = argparse.ArgumentParser(description="the chosen stack on the full corpus")
+    commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("embed", help="vectors for every chunk of the full corpus")
+    commands.add_parser("index-keyword", help="BM25 index with the metadata header")
+    commands.add_parser("index-vectors", help="HNSW fp16 index, after `embed`")
+    report = commands.add_parser("report", help="subset against full corpus, retrieval")
+    report.add_argument("--split", default="dev", choices=("dev", "test"))
+    args = cli.parse_args()
+    if args.command == "embed":
+        embed()
+    elif args.command == "index-keyword":
+        index_keyword()
+    elif args.command == "index-vectors":
+        index_vectors()
+    elif args.command == "report":
+        retrieval_report(args.split)
+
+
+if __name__ == "__main__":
+    main()
