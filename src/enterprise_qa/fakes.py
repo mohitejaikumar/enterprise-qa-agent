@@ -1,6 +1,11 @@
 """Stand-ins for the paid APIs, so the app's own capacity can be load tested for $0 (Phase 4).
 
     QA_FAKE_APIS=1 uv run uvicorn enterprise_qa.server:app --port 8000
+    QA_FAKE_APIS=rerank uv run uvicorn enterprise_qa.server:app --port 8000   # only rerank
+
+With QA_FAKE_APIS=rerank only the reranker is a stand-in: Anthropic and Voyage embed are real
+and paid as usual (real ledger, real request log), which tests Anthropic's limits and the SDK's
+own cost under load without spending Voyage's free rerank tokens.
 
 Voyage (embed, rerank) and Anthropic (S2, both answers, quotes) are replaced by clients that
 wait as long as the real calls took in the E31 and E32 load tests, then return canned replies.
@@ -211,3 +216,13 @@ async def load_pipeline(seed: int = 0, scale: float = 1.0):
     print(f"FAKE APIS: Voyage and Anthropic are stand-ins ({len(samples.answer)} answer samples)")
     return Pipeline(retriever.search, retriever.chunks, retriever.heads, FakeAnthropic(draw),
                     settings, budget, request_log())  # fmt: skip
+
+
+async def load_with_fake_rerank(seed: int = 0):
+    """The real pipeline with only the reranker replaced (QA_FAKE_APIS=rerank)."""
+    from enterprise_qa.pipeline import Pipeline
+    from enterprise_qa.pipeline import request_log as real_log
+
+    draw = _Draw(Samples.from_log(real_log()), seed, 1.0)
+    print("FAKE RERANK: Anthropic and Voyage embed are real and paid; rerank is a stand-in")
+    return await Pipeline.load(rerank=FakeReranker(draw))

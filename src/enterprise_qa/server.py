@@ -53,10 +53,15 @@ state: dict[str, Any] = {}
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    if os.environ.get("QA_FAKE_APIS") == "1":  # load tests of our own capacity, $0
+    fake = os.environ.get("QA_FAKE_APIS")
+    if fake == "1":  # load tests of our own capacity, $0
         from enterprise_qa.fakes import load_pipeline
 
         pipeline = await load_pipeline()
+    elif fake == "rerank":  # real Anthropic, no Voyage rerank tokens spent
+        from enterprise_qa.fakes import load_with_fake_rerank
+
+        pipeline = await load_with_fake_rerank()
     else:
         pipeline = await Pipeline.load()
     by_doc: dict[str, list[str]] = {}

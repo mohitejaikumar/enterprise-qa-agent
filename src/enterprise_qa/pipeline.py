@@ -153,11 +153,14 @@ class Pipeline:
         self._log_lock = threading.Lock()
 
     @classmethod
-    async def load(cls) -> "Pipeline":
+    async def load(cls, rerank=None) -> "Pipeline":
+        """The app's pipeline; `rerank` swaps the reranker (fakes.py, for load tests)."""
         from enterprise_qa.answering import connect_async
         from enterprise_qa.retrieve import AsyncRetriever, Retriever
 
         retriever = AsyncRetriever(Retriever())
+        if rerank is not None:
+            retriever.rerank = rerank
         config = load_config()
         settings = config.answering
         price = config.prices[settings.model]
