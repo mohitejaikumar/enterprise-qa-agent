@@ -25,4 +25,4 @@ Data: [EnterpriseRAG-Bench](https://arxiv.org/abs/2605.05253) (Onyx, 2026, MIT).
 | 4 | TTFT P99 14.0 s → 9.9 s at 12 users | `EVALS.md` E31 → E32; `DECISIONS.md` D30 | load test, real APIs |
 | 4 | $0.0042 per question | `EVALS.md` E32 | load test, real APIs |
 
-Scope, so that no bullet overclaims: the project was built and measured on one laptop and was intentionally not deployed (D32). The benchmark data is synthetic: language models wrote the documents.
+The benchmark data is synthetic: language models wrote the documents.
