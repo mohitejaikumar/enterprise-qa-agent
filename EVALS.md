@@ -1201,3 +1201,37 @@ Basic is 0.929 (70) and semantic 0.860 (50).
   - **The second bottleneck is the quote pool (16 threads):** quotes P50 3.4 → 8.5 s.
   - The ceilings worked out on paper (`docs/capacity.md`: server threads 2.9-4.3, quote pool 2.8 per second) were close. The paper assumed one thread per request, but the real cost is one thread turn per event.
 - **Limits:** the fakes are always fast and never refuse. The real APIs add their own limits on top: Anthropic input tokens at about 5.4 questions per second; Voyage's limit is unknown, above 2.56 per second.
+
+### E34. Our own capacity after the async rewrite, paid APIs faked (2026-12-26, `ea77e29`)
+
+- **Config:** as E33 (fakes, A3, same laptop, same stop rule), on the async request path:
+  - `async def ask`;
+  - AsyncAnthropic, httpx.AsyncClient for Voyage and for OpenSearch's REST API;
+  - the A3 answers as asyncio tasks, so a cancel closes the stream at once.
+
+  The steps were 24 → 32 → 48 → 64 → 96 → 128 → 160 users, 120 s each. One real question was checked first ($0.0095), to make sure the real async clients work.
+- **Cost:** $0 (plus the one check).
+- **Results (client side, seconds):**
+
+  | users | finished | per s | errors | ttft P50 | ttft P95 | ttft P99 | total P95 | total P99 | result |
+  |---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+  | 24 | 284 | 2.37 | 0 | 4.7 | 7.7 | 9.6 | 15.0 | 20.6 | pass |
+  | 32 | 399 | 3.33 | 0 | 4.5 | 7.6 | 9.3 | 15.7 | 18.0 | pass |
+  | 48 | 567 | 4.72 | 0 | 4.6 | 7.3 | 9.2 | 16.6 | 19.2 | pass |
+  | 64 | 793 | 6.61 | 0 | 4.6 | 7.7 | 9.1 | 15.3 | 18.6 | pass |
+  | 96 | 1,171 | 9.76 | 0 | 4.6 | 7.6 | 9.0 | 15.7 | 19.1 | pass |
+  | 128 | 1,554 | 12.95 | 0 | 4.7 | 7.8 | 9.3 | 15.7 | 19.2 | pass |
+  | 160 | 1,960 | 16.33 | 0 | 4.7 | 7.7 | 9.3 | 15.9 | 19.1 | pass |
+
+- **Against E33 (sync):**
+
+  | users | sync per s | async per s | sync total P99 | async total P99 |
+  |---:|---:|---:|---:|---:|
+  | 48 | 3.12 | 4.72 | 24.5 s | 19.2 s |
+  | 96 | 3.02 | 9.76 | 43.8 s | 19.1 s |
+
+  The answer stage P50 at 96 users went from 22.2 s to 3.9 s.
+- **Takeaway:**
+  - **The thread limit is gone.** Throughput grows in step with users (about 9.8 s per question at every step), and no latency moved, up to 16.3 questions per second at 160 users. Our server's limit is above that, not yet found.
+  - **The first sign of the next limit is OpenSearch**, in Docker on the same laptop as the server and locust. From 24 to 160 users, BM25 P95 went from 240 to 1,057 ms (P99 309 → 2,109 ms), and k-NN P95 from 215 to 487 ms. Retrieval P99 went from 3.1 to 4.3 s. The first token has not moved yet.
+  - **With the real APIs, the limits are theirs:** Anthropic input tokens at about 5.4 questions per second, and the Voyage tier (unknown) for rerank.

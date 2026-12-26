@@ -106,3 +106,20 @@ With Voyage and Anthropic replaced by stand-ins that wait as long as the real ca
 - **The bottleneck is the server's 40 threads, held per event, not per request.** A sync generator gets one thread turn per event, and an answer is about 90 events. Once threads are held by requests waiting on S2 or on quotes, every text event waits for one, so the stream slows after the first token.
 - **The quote pool (16 threads) is next.**
 - **The closed-loop test hides this from the ttft rule,** so the limit is read from the throughput plateau.
+
+## After the async rewrite (E34, D31)
+
+The request path is now async, so a waiting request holds no thread. With the paid APIs faked, throughput grew in step with users up to **16.3 questions per second at 160 users**. The first token P99 held at 9.0-9.6 s and end to end P99 at 18-21 s. Our server's own limit is above that.
+
+**The next limit to show is OpenSearch** (BM25 P99 0.3 → 2.1 s from 24 to 160 users). It runs in Docker on the same laptop as the server and the load generator.
+
+**With the real APIs, the order of limits is:**
+1. Voyage rerank (the tier is unknown; at least 2.56 per second measured);
+2. Anthropic input tokens (about 5.4 per second);
+3. Anthropic output tokens (about 11 per second);
+4. our server (above 16 per second).
+
+**For 10,000 users asking 10 questions a day** (a peak of about 10 per second, if spread over 8 hours with a 2-3× peak):
+- the server needs one instance, plus one for redundancy;
+- the paid limits need about 2× Anthropic's input-token limit and about 30M rerank tokens per minute, or fewer chunks reranked, or a cache;
+- the cost is about $0.005 per question, about $520 a day.

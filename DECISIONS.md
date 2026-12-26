@@ -314,6 +314,24 @@ Gates A-G are open until eval numbers exist.
   - The host still has to be chosen, as the rest of Gate G.
   - Two long-process questions hit `max_tokens` (E31, E32); that is a quality item, not a latency one.
 
+## D31. The request path is async (2026-12-26)
+- **Question:** How do we remove the server limit E33 found? It was about 3.1 questions per second, because the sync generator took one turn on a thread from a pool of 40 for each streamed event.
+- **Options:**
+  1. Join the text pieces into about 100 ms events.
+  2. Larger pools.
+  3. 1 and 2 together.
+  4. An async request path (AsyncAnthropic, async Voyage and OpenSearch clients, tasks for A3).
+- **Evidence:** E33 found the limit, and the FastAPI source showed one `run_sync` per event. After the rewrite, E34 grew linearly to 16.3 questions per second at 160 users, with the first token and end to end unchanged.
+- **Choice:** the async path (the owner), over the smaller fix of joining events and growing the pools.
+- **Why:**
+  - It removes the cause: a request waiting on an API holds nothing.
+  - A cancel now closes the stream at once.
+  - The eval code keeps the blocking clients, so no evaluated number changes.
+- **Trade-offs accepted:**
+  - There are two client paths to keep in step: blocking for evals, async for the app. Voyage's body and parsing are shared to limit drift.
+  - The cost of a cancelled answer is still a lower bound.
+- **Consequences:** the bottleneck is now the paid APIs' limits (Anthropic input tokens, Voyage tier), then OpenSearch on a shared machine.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 
