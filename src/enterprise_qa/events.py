@@ -87,6 +87,7 @@ class Done(BaseModel):
     """Milliseconds from the request's start, except the per-stage durations in `ms`.
 
     ms keys: embed, bm25, knn, rerank, retrieve, context, s2, answer, quotes (only stages that ran).
+    s2 and answer overlap: the answers start with S2 (Gate G, A3), so they do not add up.
     ttft_ms: request start to the first answer token sent (or to the abstention).
     answer_ms: request start to the `answer` event, which is what a reader waits for.
     total_ms: request start to this event, quotes included.

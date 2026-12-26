@@ -6,8 +6,12 @@
 2. Context: the best chunks up to 5,000 tokens (Phase 3), numbered as blocks.
 3. S2, the sufficiency check (D29): on "candidates" the answer lists the candidates; on every
    other verdict, and when the check fails, the plain prompt answers (E30's pipeline).
-4. The answer streams. Text that could still turn out to be the abstention string is held
-   back, so a reader never sees ANSWER_NOT_IN_CONTEXT appear.
+   S2, the plain answer and the candidates answer start at the same time (Gate G, option A3).
+   Nothing is shown until S2 has chosen; the other answer is then cancelled, and what it used
+   so far is still paid. This takes S2 off the wait for the first token without ever showing
+   an answer S2 would not have chosen.
+4. The chosen answer streams. Text that could still turn out to be the abstention string is
+   held back, so a reader never sees ANSWER_NOT_IN_CONTEXT appear.
 5. Quotes (D27): a second call finds a word-for-word quote per citation, after the answer is
    shown. Long answers are split into groups of sentences, one call each, in parallel.
 
@@ -19,6 +23,7 @@ Every paid call goes through the spend ledger. `done` is always the last event.
 
 import argparse
 import json
+import queue
 import threading
 import time
 import uuid
@@ -63,6 +68,7 @@ from enterprise_qa.spend import Ledger
 
 QUOTE_GROUP_CITATIONS = 8  # citations per quote call; E30's slowest quote calls had 20 or more
 QUOTE_WORKERS = 4
+CALL_WORKERS = 64  # S2 and two answers per question at once: about 20 questions in flight
 
 
 class Search(Protocol):
@@ -147,6 +153,7 @@ class Pipeline:
         self.log = log
         self._log_lock = threading.Lock()
         self._pool = ThreadPoolExecutor(QUOTE_WORKERS * 4)
+        self._calls = ThreadPoolExecutor(CALL_WORKERS)
 
     @classmethod
     def load(cls) -> "Pipeline":
@@ -195,14 +202,21 @@ class Pipeline:
         except (ValueError, KeyError, TypeError) as e:
             return "unchecked", f"check failed: {e}", usd
 
-    def _stream(self, request: dict[str, Any]):
+    def _stream(self, request: dict[str, Any], stop: threading.Event | None = None):
         """Yield the reply's text pieces, then return the final message. Retries only when
-        turned away before any text arrived."""
+        turned away before any text arrived.
+
+        Once `stop` is set the stream ends at its next piece and returns the message so far,
+        or None if no request was sent yet."""
         for wait in (*RETRY_WAITS_S, None):
             sent = False
+            if stop is not None and stop.is_set():
+                return None
             try:
                 with self.client.messages.stream(**request) as stream:
                     for text in stream.text_stream:
+                        if stop is not None and stop.is_set():
+                            return stream.current_message_snapshot
                         sent = True
                         yield text
                     return stream.get_final_message()
@@ -270,19 +284,35 @@ class Pipeline:
             yield Sources(blocks=blocks(context, self.heads))
 
             stage = "s2"
+            requests = [
+                style.build(question, context, self.settings) for style in (PLAIN, CANDIDATES)
+            ]
+            for request in requests:
+                if (bound := max_input_tokens(request)) > MAX_PROMPT_TOKENS:
+                    raise ValueError(f"prompt of up to {bound} tokens is too large")
             t = time.perf_counter()
-            verdict, note, usd = self._s2(question, context)
-            done.ms["s2"] = (time.perf_counter() - t) * 1000
-            done.usd += usd
-            style = CANDIDATES if verdict == "candidates" else PLAIN
-            done.verdict, done.style = verdict, "candidates" if style is CANDIDATES else "plain"
-            yield RouteEvent(verdict=verdict, style=done.style, note=note)
+            check = self._calls.submit(self._s2, question, context)
+            plain, candidates = (Speculative(self, request) for request in requests)
+            try:
+                verdict, note, usd = check.result()
+                done.ms["s2"] = (time.perf_counter() - t) * 1000
+                done.usd += usd
+                chosen, other = (
+                    (candidates, plain) if verdict == "candidates" else (plain, candidates)
+                )
+                other.cancel()
+                done.verdict = verdict
+                done.style = "candidates" if chosen is candidates else "plain"
+                yield RouteEvent(verdict=verdict, style=done.style, note=note)
 
-            stage = "answer"
-            request = style.build(question, context, self.settings)
-            if (bound := max_input_tokens(request)) > MAX_PROMPT_TOKENS:
-                raise ValueError(f"prompt of up to {bound} tokens is too large")
-            yield from self._answer(request, context, done, since)
+                stage = "answer"
+                yield from self._answer(chosen, context, done, since)
+            finally:  # also when the reader leaves: stop both answers and pay what they used
+                for answer in (plain, candidates):
+                    answer.cancel()
+                for answer in (plain, candidates):
+                    answer.future.result()
+                    done.usd += answer.usd
         except Exception as e:  # noqa: BLE001 - every failure becomes an event, then done
             done.error = f"{stage}: {type(e).__name__}: {e}"
             yield ErrorEvent(stage=stage, message=f"{type(e).__name__}: {e}")
@@ -293,32 +323,22 @@ class Pipeline:
         self._write(done)
         yield done
 
-    def _answer(self, request, context, done: Done, since) -> Iterator[Event]:
+    def _answer(self, chosen: "Speculative", context, done: Done, since) -> Iterator[Event]:
         hold = Holdback()
-        reserved = worst_case_usd(request, self.budget.price)
-        self.budget.reserve(reserved)
-        t = time.perf_counter()
-        pieces = self._stream(request)
-        settled = False
-        try:
-            while True:
-                try:
-                    text = next(pieces)
-                except StopIteration as end:
-                    message = end.value
-                    break
-                if out := hold.feed(text):
-                    if done.ttft_ms is None:
-                        done.ttft_ms = since()
-                    yield Token(text=out)
-            done.ms["answer"] = (time.perf_counter() - t) * 1000
-            done.usd += self.budget.settle(reserved, message.usage)
-            settled = True
-        finally:
-            if not settled:  # turned away, or the reader left mid-stream: cost unknown
-                self.budget.release(reserved)
-        if message.stop_reason != "end_turn":
-            raise RuntimeError(f"answer stopped: {message.stop_reason}")
+        pieces = chosen.read()
+        while True:
+            try:
+                text = next(pieces)
+            except StopIteration as end:
+                message = end.value
+                break
+            if out := hold.feed(text):
+                if done.ttft_ms is None:
+                    done.ttft_ms = since()
+                yield Token(text=out)
+        done.ms["answer"] = (time.perf_counter() - chosen.started) * 1000
+        if message is None or message.stop_reason != "end_turn":
+            raise RuntimeError(f"answer stopped: {message and message.stop_reason}")
         reply = "".join(b.text for b in message.content if b.type == "text")
         sentences, abstained = parse_reply(reply, context)
         done.abstained = abstained
@@ -366,3 +386,63 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+class Speculative:
+    """One answer streamed in a background thread, to be read or cancelled (Gate G, A3).
+
+    Pieces go through a queue and end with ("end", message) or ("error", exception). A
+    cancelled answer stops at its next text piece and pays what it used so far: the usage of
+    the message so far, which can miss thinking tokens not yet counted, so its cost is a lower
+    bound.
+    """
+
+    def __init__(self, pipeline: Pipeline, request: dict[str, Any]) -> None:
+        self.pipeline, self.request = pipeline, request
+        self.pieces: queue.Queue = queue.Queue()
+        self.stop = threading.Event()
+        self.usd = 0.0
+        self.started = time.perf_counter()
+        self.future = pipeline._calls.submit(self._run)
+
+    def cancel(self) -> None:
+        self.stop.set()
+
+    def _run(self) -> None:
+        budget = self.pipeline.budget
+        reserved = worst_case_usd(self.request, budget.price)
+        try:
+            budget.reserve(reserved)
+        except Exception as e:  # noqa: BLE001 - e.g. the spend cap; the reader raises it
+            self.pieces.put(("error", e))
+            return
+        settled = False
+        try:
+            pieces = self.pipeline._stream(self.request, self.stop)
+            while True:
+                try:
+                    text = next(pieces)
+                except StopIteration as end:
+                    message = end.value
+                    break
+                self.pieces.put(("text", text))
+            if message is not None:
+                self.usd = budget.settle(reserved, message.usage)
+                settled = True
+            self.pieces.put(("end", message))
+        except Exception as e:  # noqa: BLE001 - passed on to the reader
+            self.pieces.put(("error", e))
+        finally:
+            if not settled:  # turned away, or stopped before the request was sent
+                budget.release(reserved)
+
+    def read(self):
+        """Yield the text pieces, then return the final message (None if cancelled first)."""
+        while True:
+            kind, value = self.pieces.get()
+            if kind == "text":
+                yield value
+            elif kind == "end":
+                return value
+            else:
+                raise value

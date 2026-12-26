@@ -1,4 +1,5 @@
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -29,10 +30,21 @@ def message(text: str, stop: str = "end_turn"):
     )
 
 
+CANDIDATES_PROMPT = "Do not\n  pick one"
+
+
 class FakeStream:
-    def __init__(self, pieces):
-        self.pieces = pieces
-        self.text_stream = iter(pieces)
+    def __init__(self, pieces, gate=None):
+        self.pieces, self.sent = pieces, []
+        self.gate = gate  # when set, each piece waits for it: a slow stream
+        self.text_stream = self._pieces()
+
+    def _pieces(self):
+        for piece in self.pieces:
+            if self.gate is not None:
+                self.gate.wait(1)
+            self.sent.append(piece)
+            yield piece
 
     def __enter__(self):
         return self
@@ -43,13 +55,19 @@ class FakeStream:
     def get_final_message(self):
         return message("".join(self.pieces))
 
+    @property
+    def current_message_snapshot(self):
+        return message("".join(self.sent), stop=None)
+
 
 class FakeClient:
-    """S2 and quote calls go to create(), the answer to stream()."""
+    """S2 and quote calls go to create(); both answers to stream(), told apart by prompt."""
 
-    def __init__(self, verdict, pieces, quotes):
+    def __init__(self, verdict, pieces, quotes, candidate_pieces=None, slow_plain=False):
         self.verdict, self.pieces, self.quotes = verdict, pieces, quotes
-        self.systems: list[str] = []
+        self.candidate_pieces = candidate_pieces if candidate_pieces is not None else pieces
+        self.slow_plain = threading.Event() if slow_plain else None
+        self.streams: dict[str, FakeStream] = {}
         self.messages = self
 
     def create(self, **request):
@@ -58,8 +76,11 @@ class FakeClient:
         return message(json.dumps({"quotes": self.quotes}))
 
     def stream(self, **request):
-        self.systems.append(request["system"])
-        return FakeStream(self.pieces)
+        if CANDIDATES_PROMPT in request["system"]:
+            self.streams["candidates"] = FakeStream(self.candidate_pieces)
+            return self.streams["candidates"]
+        self.streams["plain"] = FakeStream(self.pieces, self.slow_plain)
+        return self.streams["plain"]
 
 
 def pipeline(tmp_path, client, search=None):
@@ -90,13 +111,26 @@ def test_events_come_in_order_with_verified_quotes(tmp_path):
     assert logged.request_id == done.request_id
 
 
-def test_candidates_verdict_switches_the_prompt(tmp_path):
-    client = FakeClient("candidates", ["Two fit [1][2]."], [])
+def test_candidates_verdict_shows_the_candidates_answer(tmp_path):
+    client = FakeClient("candidates", ["Acme [1]."], [], candidate_pieces=["Two fit [1][2]."])
     events = list(pipeline(tmp_path, client).ask("Which customer?"))
     assert events[1].style == "candidates"
-    assert "Do not\n  pick one" in client.systems[0]
+    assert "".join(e.text for e in events if e.kind == "token") == "Two fit [1][2]."
     quotes = next(e for e in events if isinstance(e, QuotesEvent)).quotes
     assert [(q.block, q.verified) for q in quotes] == [(1, False), (2, False)]
+
+
+def test_both_answers_start_and_the_unchosen_one_is_cancelled_but_paid(tmp_path):
+    plain = [f"word{i} " for i in range(50)]
+    client = FakeClient("candidates", plain, [], candidate_pieces=["Two fit [1][2]."],
+                        slow_plain=True)  # fmt: skip
+    events = list(pipeline(tmp_path, client).ask("Which customer?"))
+    assert set(client.streams) == {"plain", "candidates"}
+    assert len(client.streams["plain"].sent) < len(plain)  # stopped early
+    assert "word" not in "".join(e.text for e in events if e.kind == "token")
+    rows = [json.loads(line) for line in (tmp_path / "spend.jsonl").read_text().splitlines()]
+    assert len(rows) == 4  # S2, both answers and one quote call
+    assert events[-1].usd == pytest.approx(sum(r["usd"] for r in rows))
 
 
 def test_an_abstention_streams_no_tokens_and_skips_quotes(tmp_path):
