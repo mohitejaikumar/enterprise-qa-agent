@@ -1,5 +1,7 @@
 # Permissions: who may read what, applied at retrieval time
 
+**Status:** built and measured, but switched off for now (owner, 2026-12-26): `enabled = false` under `[acl]` in `config.toml`. A request that names a user is refused until it is switched on.
+
 **In short:**
 - In a real company, search must never show someone a Slack thread, email or page they cannot open. In a RAG system that covers more than the result list: the reranker, the answering model, the quotes and the "open document" link all count.
 - We filter **inside** both searches (BM25 and k-NN), **before** ranking, with one ACL per document that its chunks inherit. The reranker and the answering model only ever get permitted chunks. A second check after fusion fails closed.

@@ -79,6 +79,7 @@ class Postgres(BaseModel):
 class AclRules(BaseModel):
     """Which containers are open to everyone; see acl.py for the rules that use them."""
 
+    enabled: bool = False  # when off, the app refuses a request that names a user
     private_slack_channels: list[str] = []
     private_repos: list[str] = []
     public_drives: list[str] = []

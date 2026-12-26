@@ -25,9 +25,9 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from enterprise_qa.config import ROOT
+from enterprise_qa.config import ROOT, load_config
 from enterprise_qa.data import load_questions
 from enterprise_qa.eval_sets import load_split
 from enterprise_qa.pipeline import Pipeline
@@ -37,10 +37,25 @@ EXAMPLE_TYPES = ("basic", "semantic", "project_related", "constrained", "conflic
                  "completeness", "info_not_found")  # fmt: skip
 
 
+def acl_enabled() -> bool:
+    """Permissions are switched off in config.toml for now (owner, 2026-12-26)."""
+    return load_config().acl.enabled
+
+
+ACL_OFF = "permissions are off: set enabled = true under [acl] in config.toml"
+
+
 class Ask(BaseModel):
     question: str = Field(min_length=3, max_length=1_000)
     tag: str = Field(default="", max_length=40)
     user: str | None = Field(default=None, min_length=1, max_length=80)
+
+    @field_validator("user")
+    @classmethod
+    def _permissions_on(cls, user: str | None) -> str | None:
+        if user is not None and not acl_enabled():
+            raise ValueError(ACL_OFF)
+        return user
 
 
 def examples() -> list[tuple[str, str]]:
@@ -98,6 +113,8 @@ def get_examples() -> dict[str, list[str]]:
 
 @app.get("/api/doc/{doc_id}")
 def get_doc(doc_id: str, user: str | None = None) -> dict[str, Any]:
+    if user is not None and not acl_enabled():
+        raise HTTPException(400, ACL_OFF)
     ids = state["by_doc"].get(doc_id)
     if user is not None and ids and not permitted(user, doc_id):
         ids = None  # a forbidden document looks like a missing one, so its id reveals nothing

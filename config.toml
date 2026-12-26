@@ -36,6 +36,7 @@ model = "voyage-4-lite"   # D21
 url = "postgresql://postgres@127.0.0.1:5433/erb"
 
 [acl]   # synthetic permissions (D33, proposed): the benchmark ships none, so these rules make them
+enabled = false   # off for now (owner, 2026-12-26): a request that names a user is refused
 # Slack channels that hold customer, people or security data; every other channel is public.
 private_slack_channels = ["customer-success", "eng-oncall", "eng-security", "finance", "incidents",
                           "partnerships", "people-ops", "postmortems", "release-war-room", "sales",

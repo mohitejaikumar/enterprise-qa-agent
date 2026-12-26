@@ -459,6 +459,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     cli.add_argument("--tag", default="cli")
     cli.add_argument("--user", help="search only what this user may read (acl.py)")
     args = cli.parse_args(argv)
+    if args.user and not load_config().acl.enabled:
+        cli.error("permissions are off: set enabled = true under [acl] in config.toml")
 
     async def run() -> None:
         pipeline = await Pipeline.load()

@@ -353,6 +353,7 @@ def test_the_document_endpoint_hides_forbidden_documents(perms, monkeypatch):
     monkeypatch.setattr(
         server, "state", {"pipeline": fake, "by_doc": {d: [f"{d}#0"] for d in ("sec", "pub")}}
     )
+    monkeypatch.setattr(server, "acl_enabled", lambda: True)
     assert server.get_doc("sec")["doc_id"] == "sec"  # no user: as before
     assert server.get_doc("sec", user="ben-carter")["doc_id"] == "sec"
     assert server.get_doc("pub", user="ivy")["doc_id"] == "pub"
@@ -362,3 +363,18 @@ def test_the_document_endpoint_hides_forbidden_documents(perms, monkeypatch):
     with pytest.raises(HTTPException) as refused:
         server.get_doc("pub", user="mallory")
     assert refused.value.status_code == 403
+
+
+def test_permissions_switched_off_refuse_a_named_user(monkeypatch):
+    from fastapi import HTTPException
+    from pydantic import ValidationError
+
+    from enterprise_qa import server
+
+    monkeypatch.setattr(server, "acl_enabled", lambda: False)
+    assert server.Ask(question="How?").user is None  # no user: as before
+    with pytest.raises(ValidationError, match="permissions are off"):
+        server.Ask(question="How?", user="ben-carter")
+    with pytest.raises(HTTPException) as off:
+        server.get_doc("sec", user="ben-carter")
+    assert off.value.status_code == 400

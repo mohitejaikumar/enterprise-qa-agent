@@ -378,6 +378,8 @@ Gates A-G are open until eval numbers exist.
 - **Consequences:** with no user, retrieval is unchanged (282 of 282 identical rankings), so no evaluated number moves. If chosen with ef 1600, filtered queries need their own latency check on a host with the `acl` field on the vector index.
 - **Interview questions:** `docs/permissions.md`, section 7.
 
+- **Switched off for now (owner, 2026-12-26):** `enabled = false` under `[acl]` in `config.toml`. The code, the side index and the tests stay; the server and the CLI refuse a request that names a user until it is switched on.
+
 ## Open
 - Permissions: built and measured (E36); the design is D33, proposed and pending the owner.
 
