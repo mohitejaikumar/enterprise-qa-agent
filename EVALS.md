@@ -1132,3 +1132,35 @@ Basic is 0.929 (70) and semantic 0.860 (50).
 - **Failures:**
   - 1 of 276 requests failed. "What is the complete SOP Redwood Inference must follow to enable customer-managed audit l…" ended with `stop_reason: max_tokens`, at 4,000 output tokens. It is a long-answer case like the truncated answers in E30, not a load effect.
   - Slowest at 12 users: answer 13.4 s (max) and S2 9.6 s (max), both Anthropic call time.
+
+### E32. Step load test with Gate G option A3 (2026-12-26, `3939e2d`)
+
+- **Config:** as E31 (same machine, same steps, 300 dev questions, target: ttft P99 ≤ 12 s and errors ≤ 1%). The only change is A3: S2, the plain answer and the candidates answer start together; nothing is shown until S2 chooses, and the other answer is then cancelled.
+- **Cost:** Anthropic $4.86 for 1,159 requests, $0.0042 per question (E31: $0.0033, so +29%, below the +40% estimated because a cancelled answer stops early). Voyage $0, using 58.1M free rerank tokens. This was far over the ~$1.3 estimate: every step passed, so the run went to the end, and faster answers meant more requests per step.
+- **Results (client side, seconds):**
+
+  | users | finished | per s | errors | ttft P50 | ttft P95 | ttft P99 | total P95 | total P99 | retries | result |
+  |---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+  | 1 | 13 | 0.11 | 0 | 5.7 | 7.7 | 7.9 | 13.9 | 15.7 | - | pass |
+  | 2 | 27 | 0.23 | 0 | 5.2 | 7.3 | 9.3 | 13.7 | 16.6 | - | pass |
+  | 4 | 66 | 0.55 | 0 | 4.3 | 7.5 | 7.8 | 12.9 | 15.2 | - | pass |
+  | 8 | 103 | 0.86 | 0 | 5.0 | 7.1 | 8.7 | 15.2 | 17.2 | - | pass |
+  | 12 | 158 | 1.32 | 1 | 4.4 | 8.2 | 9.9 | 18.1 | 20.5 | - | pass |
+  | 16 | 208 | 1.73 | 0 | 4.7 | 7.9 | 8.4 | 16.6 | 19.2 | - | pass |
+  | 20 | 275 | 2.29 | 0 | 4.5 | 7.0 | 7.7 | 17.6 | 23.0 | - | pass |
+  | 24 | 307 | 2.56 | 1 | 4.5 | 7.6 | 9.5 | 17.8 | 24.4 | - | pass |
+
+- **Against E31 at 12 users:** ttft P50 6.8 → 4.4 s and P99 14.0 → 9.9 s; throughput 0.95 → 1.32 per second.
+- **Takeaway:**
+  - **Every step passed. Usable capacity is at least 24 users, 2.56 questions per second, 3.7× E31's 0.69.** The limit was not found, so it is somewhere above 24.
+  - **The ttft P99 stayed at 7.7-9.9 s from 1 to 24 users.** A3 took S2's tail off the wait for the first token.
+  - **The bottleneck moved to the quote pool, as `docs/capacity.md` predicted (16 threads, about 2.8 per second).**
+    - Quotes P95 went from 5.9 s at 1 user to 10.0 s at 24, and P99 from 6.1 to 14.6 s.
+    - End to end P99 rose from 15.7 to 24.4 s.
+    - This happens after the answer, so the first token is not affected.
+  - **Voyage rerank was not a limit.** 2.56 per second × 49.5K tokens is about 7.6M tokens per minute with 0 retries. Our Voyage limit is above Tier 1's 4M, which `capacity.md` assumed; the tier is not confirmed.
+- **Failures:** 2 of 1,159 stopped at `max_tokens` (4,000).
+  - The Redwood SOP question from E31.
+  - "What is Redwood Inference's end-to-end process for making a production change…"
+
+  Both are long-process questions, not load effects.

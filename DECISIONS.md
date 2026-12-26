@@ -288,6 +288,32 @@ Gates A-G are open until eval numbers exist.
   - D28's limit is narrowed, not removed: 4.6-7.8% wrong full answers on hidden evidence, down from 9.2-14.2%.
   - Test run (E30): no measurable effect on normal test questions (wrong full 9 → 7, correctness −1.5, both intervals across 0). The cost stays within noise; the benefit was measured only on dev hidden evidence.
 
+## D30. Gate G, latency budget: S2 and both answers start together (A3) (2026-12-26)
+- **Question:** How do we cut the time to the first token? In E31, the test failed its target (ttft P99 ≤ 12 s, errors ≤ 1%, chosen by the owner) at 12 users, with no resource saturated: the tail came from S2 and the answer running one after the other.
+- **Options:**
+  - A1: start S2 and the plain answer together, and hold the text until S2 has chosen.
+  - A2: show the plain answer at once and replace it when S2 says candidates.
+  - A3: start S2, the plain answer and the candidates answer together; show the one S2 chooses and cancel the other.
+  - B: drop S2.
+  - C: rerank 50 chunks instead of 100.
+- **Evidence:**
+  - A simulation on E31's stage times gave ttft P50/P95/P99 of 4.9/9.2/11.5 s for A1, 3.7/8.6/11.1 s for A2 and 4.8/7.9/9.2 s for A3, against 6.6/10.9/12.4 s before.
+  - A2 shows about 10% of readers an answer S2 would not have chosen.
+  - E32 measured A3: every step to 24 users passed, ttft P99 7.7-9.9 s, 2.56 questions per second (E31: 0.69).
+- **Choice:** A3 (the owner).
+- **Why:**
+  - It is the only option that brings P99 well under the target.
+  - It keeps D29's protection: no reader ever sees an answer S2 did not choose.
+  - The answers are the same prompts and routes as E30, so quality needs no new eval.
+- **Trade-offs accepted:**
+  - +29% cost per question ($0.0033 → $0.0042), since one answer per question is thrown away.
+  - Stage times no longer add up, because S2 and the answer overlap.
+  - The cost of a cancelled answer is a lower bound, since thinking tokens not yet counted are missed.
+- **Consequences:**
+  - The bottleneck is now the quote pool, which only affects the end to end time.
+  - The host still has to be chosen, as the rest of Gate G.
+  - Two long-process questions hit `max_tokens` (E31, E32); that is a quality item, not a latency one.
+
 ## Open
 - Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
 

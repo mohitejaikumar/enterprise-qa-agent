@@ -81,3 +81,20 @@ By Little's law, that rate is reached at about 1.35 × 13.7 ≈ 18 users each as
 - The limit is the latency tail of the two Anthropic calls before the first token (S2 and the answer). It sits close to 12 s even at 2 users (P99 11.8 s).
 
 So the next fix is cutting time held per question, which is Gate G. Once the tail is under the target, the throughput ceilings in the table above come back into play, starting with rerank tokens at 1.35 per second.
+
+## After the fix: A3 (E32, D30)
+
+S2 and both answers now start together, which takes S2 off the wait for the first token (step 4: fix, then recalculate).
+
+**The test was run again, and every step to 24 users passed:**
+- ttft P99 7.7-9.9 s;
+- 2.56 questions per second, 3.7× before;
+- 0 retries.
+
+**The bottleneck moved, as the table predicted, to the quote pool (16 threads, about 2.8 per second).** Quotes P95 rose from 5.9 to 10.0 s and end to end P99 from 15.7 to 24.4 s. This happens after the answer, so the first token is not affected.
+
+**The reranker was not a limit:** about 7.6M tokens per minute went through with no 429s, so our Voyage limit is above the Tier 1 figure assumed here.
+
+**Next ceilings:**
+- The quote pool. A bigger pool is free; the next limit after it is Anthropic's input tokens.
+- The call pool: 64 threads at 3 calls per question, about 21 questions in flight.

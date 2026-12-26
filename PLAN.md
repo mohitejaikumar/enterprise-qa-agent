@@ -49,8 +49,9 @@
 ## Phase 4: Deploy and measure latency
 - [x] Full-corpus gate (D26): the owner chose to deploy the 50K subset with the gap stated, with no full run (2026-12-25)
 - [x] FastAPI backend, web UI with clickable citations, streaming; snippets arrive after the answer (D27), long answers split across parallel quote calls (`pipeline.py`, `server.py`, `web/index.html`). Smoke run, 3 dev questions: first token P50 8.0 s, answer 9.0 s, end to end 11.1 s, $0.003 each
-- [ ] Load test: P50/P95/P99 per stage and time to first token
-- [ ] **Gate G:** latency budget. Choose a host
+- [x] Load test (E31): step load, usable capacity 8 users (0.69 questions/s), stopped on ttft P99 14.0 s at 12 users with no resource saturated (`docs/capacity.md`)
+- [x] **Gate G, latency budget (D30):** A3, with S2 and both answers started together. E32: every step to 24 users passed, ttft P99 7.7-9.9 s, 2.56 questions/s, $0.0042 per question
+- [ ] **Gate G, host:** choose where to deploy
 - [ ] Permissions: build a demo or write it up (open)
 
 Every phase ends with a test-set run, five interview questions, and an updated `RESUME.md`.
