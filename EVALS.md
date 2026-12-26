@@ -1235,3 +1235,24 @@ Basic is 0.929 (70) and semantic 0.860 (50).
   - **The thread limit is gone.** Throughput grows in step with users (about 9.8 s per question at every step), and no latency moved, up to 16.3 questions per second at 160 users. Our server's limit is above that, not yet found.
   - **The first sign of the next limit is OpenSearch**, in Docker on the same laptop as the server and locust. From 24 to 160 users, BM25 P95 went from 240 to 1,057 ms (P99 309 → 2,109 ms), and k-NN P95 from 215 to 487 ms. Retrieval P99 went from 3.1 to 4.3 s. The first token has not moved yet.
   - **With the real APIs, the limits are theirs:** Anthropic input tokens at about 5.4 questions per second, and the Voyage tier (unknown) for rerank.
+
+### E35. Real Anthropic under load, with only the reranker faked (2026-12-26, `285fcad`, `QA_FAKE_APIS=rerank`)
+
+- **Config:** the async app (E34) with real Anthropic and real Voyage embed. Only the reranker is a stand-in, which keeps the fused order after a recorded wait, so no Voyage rerank tokens are spent.
+  - The steps were 32 → 48 → 64 users, 30 s each.
+  - Same stop rule (ttft P99 ≤ 12 s, errors ≤ 1%), 300 dev questions.
+- **Cost:** Anthropic $1.92 for 486 questions ($0.0039 each). That is just above the $1.85 worst case quoted. Voyage rerank: 0 tokens. Anthropic total: $18.34 of $25.
+- **Results (client side, seconds):**
+
+  | users | finished | per s | errors | ttft P50 | ttft P95 | ttft P99 | total P95 | total P99 | retries | result |
+  |---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
+  | 32 | 112 | 3.73 | 0 | 4.8 | 7.8 | 9.0 | 12.1 | 15.3 | - | pass |
+  | 48 | 147 | 4.90 | 0 | 4.9 | 8.4 | 9.0 | 16.4 | 18.2 | - | pass |
+  | 64 | 226 | 7.53 | 0 | 4.6 | 7.5 | 8.6 | 14.8 | 19.9 | - | pass |
+
+- **Tokens:** 32.2K input and 2.0K output per question, in 2,239 calls (4.6 per question). The busiest minute used 8.67M input tokens against the 10M limit.
+- **Takeaway:**
+  - **The real APIs match the fakes.** At 48 users: 4.90 against 4.72 questions per second, with the same ttft P99 of 9.0-9.2 s. At 64 users the stages looked as they did at 32. So the real SDK's parsing and the real token events (E33-E34's open points 3 and 4) cost nothing visible up to 7.5 questions per second.
+  - **7.53 per second is above the paper ceiling of about 5.4,** but this is not a contradiction. The token limit is a bucket refilled continuously: a 30 s burst at 7.5 per second used about 7M tokens, which fits in the bucket. Sustained, 7.5 per second needs about 14.5M input tokens a minute and would be refused within a minute or two.
+  - **The steps were too short to test a per-minute limit.** Doing that needs steps of 2 minutes or more, at about $1.9 a minute at this rate.
+  - 0 retries and 0 errors.

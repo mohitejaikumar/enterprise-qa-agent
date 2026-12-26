@@ -123,3 +123,30 @@ The request path is now async, so a waiting request holds no thread. With the pa
 - the server needs one instance, plus one for redundancy;
 - the paid limits need about 2× Anthropic's input-token limit and about 30M rerank tokens per minute, or fewer chunks reranked, or a cache;
 - the cost is about $0.005 per question, about $520 a day.
+
+## Real Anthropic under load (E35)
+
+With only the reranker faked, the real app reached 7.53 questions per second at 64 users with 0 retries. At 48 users it matched the fakes (4.90 against 4.72 per second). The real SDK and the real token streams add no visible cost at that rate.
+
+The per-minute input-token limit (10M) did not trip, because the steps were 30 s long: the limit is a bucket refilled continuously, and a short burst fits in it. Sustained, the ceiling stays about 10M / 32.2K tokens / 60 ≈ **5.2 questions per second**.
+
+### What the fakes copy, and what they leave out
+
+**Copied:**
+- the time of each call, drawn from about 1,400 recorded requests;
+- the stream's shape: a wait for the first text, then pieces spread over the rest;
+- the routing mix (14% candidates);
+- about 1.6 quote calls per question;
+- the reply formats;
+- cancellation.
+
+OpenSearch is real.
+
+**Left out:**
+- rate limits and slowing under load;
+- the correlation between stages (a long question is slow everywhere);
+- the real number and rhythm of token events (fakes send fewer, evenly spaced);
+- the SDK's parsing and TLS cost;
+- quote calls are given the whole quote stage's time, which is pessimistic.
+
+E35 checked these against the real Anthropic API up to 7.5 questions per second, and the numbers held.
