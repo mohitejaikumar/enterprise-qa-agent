@@ -168,6 +168,23 @@ def test_a_failed_search_still_ends_with_done(tmp_path):
     assert "Voyage 503" in events[1].error
 
 
+def test_pipeline_passes_the_user_only_when_given(tmp_path):
+    seen = []
+
+    async def search(question, user=None):
+        seen.append(user)
+        return ["a#0"], {"total": 1.0}, 0
+
+    run = pipeline(tmp_path, FakeClient("sufficient", ["We rolled back [1]."], []), search)
+    run.ask("How was the outage fixed?")
+
+    async def with_user():
+        return [e async for e in run.pipeline.ask("How?", user="ben-carter")]
+
+    asyncio.run(with_user())
+    assert seen == [None, "ben-carter"]
+
+
 def test_holdback_hides_only_the_abstention_string():
     hold = Holdback()
     assert hold.feed("ANSWER_NOT") == ""

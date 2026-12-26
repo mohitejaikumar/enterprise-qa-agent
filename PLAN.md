@@ -1,7 +1,7 @@
 # Plan
 
 **Current phase:** done. Phase 4 closed without deploying (D32): the goal was to build it correctly and learn from measuring it.
-**Next gate:** none. Open: the permissions write-up.
+**Next gate:** D33, permissions (proposed, pending the owner). Built and measured in E36.
 **Phase 3 baseline:** E17 (correctness 0.810, faithfulness 0.910, citation precision 0.977, citation recall 0.812). With D's quotes: 90.2% of cited sentences fully quoted (E21).
 
 **Goal:** Beat our own BM25 baseline on document recall by at least 10 points, reach at least 90% citation precision with a human-checked judge, and measure P95/P99 latency under load. See `DECISIONS.md` D8; deployment was dropped in D32.
@@ -55,6 +55,6 @@
 - [x] Capacity estimate for 10,000 users × 10 questions a day (`docs/capacity-and-scale.md`)
 - [x] **Gate G, host:** not deployed, by the owner's choice (D32, 2026-12-26)
 - [x] Web UI: a chat layout with a conversation sidebar (kept in the browser), streamed answers, citation chips and a source panel (`web/index.html`)
-- [ ] Permissions: build a demo or write it up (open)
+- [x] Permissions: built as a demo and measured for $0 (E36, `docs/permissions.md`): ACL per document, both searches filtered before ranking, 0 leaks. **D33 proposed, pending the owner**
 
 Every phase ends with a test-set run, five interview questions, and an updated `RESUME.md`.

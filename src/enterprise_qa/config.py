@@ -76,6 +76,16 @@ class Postgres(BaseModel):
     url: str
 
 
+class AclRules(BaseModel):
+    """Which containers are open to everyone; see acl.py for the rules that use them."""
+
+    private_slack_channels: list[str] = []
+    private_repos: list[str] = []
+    public_drives: list[str] = []
+    public_call_folders: list[str] = []
+    company_domain: str = "redwood"
+
+
 class Answering(BaseModel):
     model: str
     effort: str
@@ -109,6 +119,7 @@ class Config(BaseModel):
     chunking: Chunking
     embedding: Embedding
     postgres: Postgres
+    acl: AclRules = AclRules()
     answering: Answering
     judging: Judging
     prices: dict[str, Price]

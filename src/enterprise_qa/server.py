@@ -2,15 +2,19 @@
 
     uv run uvicorn enterprise_qa.server:app --port 8000      # then open http://127.0.0.1:8000
 
-    POST /api/ask           {"question": str, "tag": str} -> server-sent events (events.py)
+    POST /api/ask           {"question": str, "tag": str, "user": str?} -> server-sent events
     GET  /api/examples      example questions from the dev split, one per question type
-    GET  /api/doc/{doc_id}  a whole document, chunk by chunk, for "open full document"
+    GET  /api/doc/{doc_id}  a whole document, chunk by chunk, for "open full document" [?user=]
     GET  /api/health        whether the indices and chunks are loaded
     GET  /                  web/index.html
 
 Startup loads the chunks and connects to OpenSearch, Anthropic and Voyage (Pipeline.load);
 it takes about a minute. The pipeline is async (D31), so a stream holds no pool thread while
 it waits.
+
+`user` (optional) searches and opens only what that user may read (acl.py, D33 proposed). It
+stands in for the identity a real deployment takes from the login session, never from the
+request body. With no user, everything is searched, as before.
 """
 
 import os
@@ -36,6 +40,7 @@ EXAMPLE_TYPES = ("basic", "semantic", "project_related", "constrained", "conflic
 class Ask(BaseModel):
     question: str = Field(min_length=3, max_length=1_000)
     tag: str = Field(default="", max_length=40)
+    user: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 def examples() -> list[tuple[str, str]]:
@@ -81,7 +86,7 @@ app = FastAPI(title="Enterprise search with citations", lifespan=lifespan)
 async def ask(body: Ask) -> AsyncIterator[ServerSentEvent]:
     """Async, so streaming an event needs no thread from the pool (E33)."""
     pipeline: Pipeline = state["pipeline"]
-    async for event in pipeline.ask(body.question.strip(), body.tag):
+    async for event in pipeline.ask(body.question.strip(), body.tag, body.user):
         yield ServerSentEvent(event=event.kind, data=event)
 
 
@@ -92,8 +97,10 @@ def get_examples() -> dict[str, list[str]]:
 
 
 @app.get("/api/doc/{doc_id}")
-def get_doc(doc_id: str) -> dict[str, Any]:
+def get_doc(doc_id: str, user: str | None = None) -> dict[str, Any]:
     ids = state["by_doc"].get(doc_id)
+    if user is not None and ids and not permitted(user, doc_id):
+        ids = None  # a forbidden document looks like a missing one, so its id reveals nothing
     if not ids:
         raise HTTPException(404, f"no document {doc_id}")
     pipeline: Pipeline = state["pipeline"]
@@ -104,6 +111,21 @@ def get_doc(doc_id: str) -> dict[str, Any]:
         "header": pipeline.heads.get(doc_id, ""),
         "chunks": [{"chunk_id": c.chunk_id, "text": c.text} for c in chunks],
     }
+
+
+def permitted(user: str, doc_id: str) -> bool:
+    """The same check as search: an unknown user is refused (403), not shown everything."""
+    from enterprise_qa.acl import AclError, UnknownUser
+
+    pipeline: Pipeline = state["pipeline"]
+    if pipeline.scope is None:
+        raise HTTPException(503, "permissions are not loaded")
+    try:
+        return doc_id in pipeline.scope(user).docs
+    except UnknownUser as error:
+        raise HTTPException(403, str(error)) from error
+    except AclError as error:  # the ACL file or side index is missing or stale: fail closed
+        raise HTTPException(503, str(error)) from error
 
 
 @app.get("/api/health")

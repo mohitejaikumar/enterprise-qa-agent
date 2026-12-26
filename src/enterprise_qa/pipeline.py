@@ -1,6 +1,7 @@
 """One question through the whole pipeline, as the app runs it, yielding the events of events.py.
 
     uv run python -m enterprise_qa.pipeline "How did we fix the login outage?" [--tag manual]
+        [--user ben-carter]
 
 1. Retrieve (D20-D25): embed, BM25 and k-NN top 300, RRF, rerank-3-lite on the top 100.
 2. Context: the best chunks up to 5,000 tokens (Phase 3), numbered as blocks.
@@ -30,7 +31,7 @@ import json
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -71,7 +72,9 @@ QUOTE_GROUP_CITATIONS = 8  # citations per quote call; E30's slowest quote calls
 
 
 class Search(Protocol):
-    async def __call__(self, question: str) -> tuple[list[str], dict[str, float], int]: ...
+    async def __call__(
+        self, question: str, user: str | None = None
+    ) -> tuple[list[str], dict[str, float], int]: ...
 
 
 def request_log() -> Path:
@@ -146,10 +149,12 @@ class Pipeline:
         settings: Answering,
         budget: Budget,
         log: Path | None = None,
+        scope: Callable[[str], Any] | None = None,
     ) -> None:
         self.search, self.chunks, self.heads = search, chunks, heads
         self.client, self.settings, self.budget = client, settings, budget
         self.log = log
+        self.scope = scope  # user -> acl.Scope, for opening whole documents (server.py)
         self._log_lock = threading.Lock()
 
     @classmethod
@@ -169,7 +174,7 @@ class Pipeline:
         await retriever.search("warm up")  # first calls open connections; keep them off a reader
         load_tokenizer()  # cuts the last chunk to the context budget
         return cls(retriever.search, retriever.chunks, retriever.heads, connect_async(),
-                   settings, budget, request_log())  # fmt: skip
+                   settings, budget, request_log(), retriever.scope)  # fmt: skip
 
     # --- paid calls ---
 
@@ -271,7 +276,10 @@ class Pipeline:
 
     # --- one question ---
 
-    async def ask(self, question: str, tag: str = "") -> AsyncIterator[Event]:
+    async def ask(
+        self, question: str, tag: str = "", user: str | None = None
+    ) -> AsyncIterator[Event]:
+        """`user` limits the search to what that user may read (acl.py); None searches all."""
         start = time.perf_counter()
         done = Done(request_id=uuid.uuid4().hex[:12], question=question, tag=tag, total_ms=0)
 
@@ -281,7 +289,8 @@ class Pipeline:
         stage = "retrieve"
         answers: list[Speculative] = []
         try:
-            order, ms, _ = await self.search(question)
+            found = self.search(question) if user is None else self.search(question, user=user)
+            order, ms, _ = await found
             done.ms.update({k: v for k, v in ms.items() if k != "total"})
             done.ms["retrieve"] = ms.get("total", since())
             t = time.perf_counter()
@@ -448,11 +457,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     cli = argparse.ArgumentParser(description="Ask one question through the app's pipeline")
     cli.add_argument("question")
     cli.add_argument("--tag", default="cli")
+    cli.add_argument("--user", help="search only what this user may read (acl.py)")
     args = cli.parse_args(argv)
 
     async def run() -> None:
         pipeline = await Pipeline.load()
-        async for event in pipeline.ask(args.question, args.tag):
+        async for event in pipeline.ask(args.question, args.tag, args.user):
             if isinstance(event, Token):
                 print(event.text, end="", flush=True)
             elif isinstance(event, Sources):

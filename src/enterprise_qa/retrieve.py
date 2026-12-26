@@ -11,19 +11,24 @@ go to data/cache/retrieve/SPLIT.jsonl; a rerun skips questions already done.
 
 `check` compares the rankings with the experiment's cached ones (E15, E16), which embedded the
 questions in one batch instead of one at a time.
+
+`search(question, user=...)` searches only what that user may read (acl.py, D33 proposed): both
+searches are filtered before ranking, so the reranker and the answering model never see a
+forbidden chunk. With no user, the indices and request bodies are exactly the evaluated ones.
 """
 
 import argparse
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from pydantic import BaseModel
 
+from enterprise_qa.acl import Permissions, Scope, connect_permissions, side_index, with_filter
 from enterprise_qa.bm25 import connect, search_body
 from enterprise_qa.chunk_eval import DEPTH, fuse
-from enterprise_qa.chunking import load_chunks
+from enterprise_qa.chunking import Chunk, load_chunks
 from enterprise_qa.config import ROOT, load_config
 from enterprise_qa.data import load_questions
 from enterprise_qa.embed_eval import MODELS, embedder, encode_queries
@@ -69,31 +74,81 @@ class Retriever:
         self.model = MODELS[load_config().embedding.model]
         self.encoder = embedder(self.model)
         self.score = reranker(MODEL)
+        self.permissions: Permissions | None = None  # loaded on the first search with a user
 
-    def search(self, question: str) -> tuple[list[str], dict[str, float], int]:
-        ms: dict[str, float] = {}
-        start = time.perf_counter()
+    def scope(self, user: str | None) -> Scope | None:
+        """What `user` may read; None (no user) searches everything, as the evals do."""
+        if user is None:
+            return None
+        if self.permissions is None:
+            chunk_docs = {i: c.doc_id for i, c in self.chunks.items()}
+            self.permissions = connect_permissions(
+                self.client, self.keyword, self.vector, chunk_docs
+            )
+        return self.permissions.scope(user)
 
-        def lap(step: str, began: float) -> float:
-            now = time.perf_counter()
-            ms[step] = (now - began) * 1000
-            return now
-
-        vector = encode_queries(self.model, self.encoder, [question])[0]
-        t = lap("embed", start)
+    def bodies(self, question: str, vector, scope: Scope | None) -> tuple[str, dict, dict]:
+        """(keyword index, BM25 body, k-NN body). A scope filters both, before ranking."""
         body = search_body(question, DEPTH)
-        bm25 = [h["_id"] for h in self.client.search(index=self.keyword, body=body)["hits"]["hits"]]
-        t = lap("bm25", t)
         knn = {"vector": vector.tolist(), "k": DEPTH, "method_parameters": {"ef_search": EF_SEARCH}}
-        body = {"size": DEPTH, "_source": False, "query": {"knn": {"embedding": knn}}}
-        dense = [h["_id"] for h in self.client.search(index=self.vector, body=body)["hits"]["hits"]]
-        t = lap("knn", t)
-        fused = fuse([bm25, dense])[:DEPTH]
+        if scope is None:
+            dense = {"size": DEPTH, "_source": False, "query": {"knn": {"embedding": knn}}}
+            return self.keyword, body, dense
+        body = {**body, "query": with_filter(body["query"], scope.keyword_filter)}
+        knn["filter"] = scope.vector_filter
+        dense = {"size": DEPTH, "_source": False, "query": {"knn": {"embedding": knn}}}
+        return side_index(self.keyword), body, dense
+
+    def ranked(self, question: str, vector, scope: Scope | None, lap=None) -> list[str]:
+        """BM25 and k-NN top 300 each, fused by RRF. A scope filters both and checks the result."""
+        keyword, body, dense_body = self.bodies(question, vector, scope)
+        bm25 = [h["_id"] for h in self.client.search(index=keyword, body=body)["hits"]["hits"]]
+        if lap:
+            lap("bm25")
+        hits = self.client.search(index=self.vector, body=dense_body)["hits"]["hits"]
+        if lap:
+            lap("knn")
+        return checked(fuse([bm25, [h["_id"] for h in hits]])[:DEPTH], scope, self.chunks)
+
+    def search(
+        self, question: str, user: str | None = None
+    ) -> tuple[list[str], dict[str, float], int]:
+        lap = Stopwatch()
+        ms = lap.ms
+        scope = self.scope(user)
+        if scope is not None:
+            lap("acl")
+        vector = encode_queries(self.model, self.encoder, [question])[0]
+        lap("embed")
+        fused = self.ranked(question, vector, scope, lap)
         texts = [with_header(self.chunks[i], self.heads) for i in fused[:DEPTH_RERANK]]
         order = reorder(fused, self.score(question, texts), DEPTH_RERANK)
-        lap("rerank", t)
-        ms["total"] = (time.perf_counter() - start) * 1000
+        lap("rerank")
+        ms["total"] = lap.total()
         return order, ms, getattr(self.score, "last_tokens", 0)
+
+
+class Stopwatch:
+    """`lap(step)` records under `step` the ms since the previous lap, in `lap.ms`."""
+
+    def __init__(self) -> None:
+        self.ms: dict[str, float] = {}
+        self.start = self.last = time.perf_counter()
+
+    def __call__(self, step: str) -> None:
+        now = time.perf_counter()
+        self.ms[step] = (now - self.last) * 1000
+        self.last = now
+
+    def total(self) -> float:
+        return (time.perf_counter() - self.start) * 1000
+
+
+def checked(fused: list[str], scope: Scope | None, chunks: Mapping[str, Chunk]) -> list[str]:
+    """The fused list; with a scope, after checking again that every chunk is permitted."""
+    if scope is not None:
+        scope.check(fused, {i: chunks[i].doc_id for i in fused})
+    return fused
 
 
 class AsyncRetriever:
@@ -109,6 +164,7 @@ class AsyncRetriever:
         self.chunks, self.heads = base.chunks, base.heads
         self.keyword, self.vector = base.keyword, base.vector
         self.encoder, self.scorer = base.encoder, base.score
+        self.scope, self.bodies = base.scope, base.bodies  # permissions are shared with `base`
         self.opensearch = httpx.AsyncClient(base_url=load_config().bm25.url, timeout=120)
         auth = {"Authorization": base.score.client.headers["Authorization"]}
         self.voyage = httpx.AsyncClient(headers=auth, timeout=60)
@@ -124,28 +180,26 @@ class AsyncRetriever:
         response.raise_for_status()
         return [h["_id"] for h in response.json()["hits"]["hits"]]
 
-    async def search(self, question: str) -> tuple[list[str], dict[str, float], int]:
-        ms: dict[str, float] = {}
-        start = time.perf_counter()
-
-        def lap(step: str, began: float) -> float:
-            now = time.perf_counter()
-            ms[step] = (now - began) * 1000
-            return now
-
+    async def search(
+        self, question: str, user: str | None = None
+    ) -> tuple[list[str], dict[str, float], int]:
+        lap = Stopwatch()
+        ms = lap.ms
+        scope = self.scope(user)
+        if scope is not None:
+            lap("acl")
         vector = await self.embed(question)
-        t = lap("embed", start)
-        bm25 = await self._ids(self.keyword, search_body(question, DEPTH))
-        t = lap("bm25", t)
-        knn = {"vector": vector.tolist(), "k": DEPTH, "method_parameters": {"ef_search": EF_SEARCH}}
-        body = {"size": DEPTH, "_source": False, "query": {"knn": {"embedding": knn}}}
-        dense = await self._ids(self.vector, body)
-        t = lap("knn", t)
-        fused = fuse([bm25, dense])[:DEPTH]
+        lap("embed")
+        keyword, body, dense_body = self.bodies(question, vector, scope)
+        bm25 = await self._ids(keyword, body)
+        lap("bm25")
+        dense = await self._ids(self.vector, dense_body)
+        lap("knn")
+        fused = checked(fuse([bm25, dense])[:DEPTH], scope, self.chunks)
         texts = [with_header(self.chunks[i], self.heads) for i in fused[:DEPTH_RERANK]]
         order = reorder(fused, await self.rerank(question, texts), DEPTH_RERANK)
-        lap("rerank", t)
-        ms["total"] = (time.perf_counter() - start) * 1000
+        lap("rerank")
+        ms["total"] = lap.total()
         return order, ms, getattr(self.scorer, "last_tokens", 0)
 
 

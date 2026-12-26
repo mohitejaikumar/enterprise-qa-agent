@@ -50,3 +50,19 @@ _Avoid_: info-not-found question, no-answer question
 **Hidden-evidence question**:
 An answerable question whose gold documents we deliberately hide from search, so the right response is "I don't know".
 _Avoid_: calling it an unanswerable question
+
+**ACL** (access control list):
+The principals allowed to read one document. Its chunks inherit it. Our corpus has none, so ours are derived from each document's channel, mailbox, project, space, repo or drive.
+_Avoid_: permissions list, sharing settings
+
+**Principal**:
+Someone an ACL can name: one user, a group (such as the members of a private channel), or everyone in the company.
+_Avoid_: role, identity
+
+**Permitted chunk**:
+A chunk whose document's ACL names the asking user, a group they belong to, or everyone. Any other chunk is a forbidden chunk for that user.
+_Avoid_: visible chunk, allowed chunk
+
+**Leak**:
+A forbidden chunk reaching the user in any form: a search result, the answering model's context, a citation, a quote or an opened document.
+_Avoid_: using "leak" for a document the user may read but did not need

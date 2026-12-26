@@ -1269,3 +1269,43 @@ Basic is 0.929 (70) and semantic 0.860 (50).
   - **7.53 per second is above the paper ceiling of about 5.4 (5.2 with this run's 32.2K input tokens per question),** but this is not a contradiction. The token limit is a bucket refilled continuously: a 30 s burst at 7.5 per second used about 7M tokens, which fits in the bucket. Sustained, 7.5 per second needs about 14.5M input tokens a minute and would be refused within a minute or two.
   - **The steps were too short to test a per-minute limit.** Doing that needs steps of 2 minutes or more, at about $1.9 a minute at this rate.
   - 0 retries and 0 errors.
+
+### E36. Permissions at retrieval time: leaks, recall cost and latency (2026-12-26, uncommitted on `f127a09`, `acl`, `acl_eval`)
+
+- **Config:**
+  - Synthetic ACL per document from its folder and metadata (`acl build`, version `776cc56ab6fc`, rules in `config.toml [acl]`, `docs/permissions.md`): 50,000 documents, 17,990 open to everyone, 0 with an empty ACL; 22,129 users, 49 groups.
+  - BM25 on the side index `chunks-blocks-400-extras-meta-acl`: the evaluated text plus an `acl` keyword field, filtered by `terms acl`.
+  - k-NN on the evaluated vector index with OpenSearch efficient filtering, by permitted (or forbidden) chunk ids. A copy with an `acl` field (1.26 GB) does not fit on Docker's 16 GB disk.
+  - RRF, then a fail-closed check of every fused chunk. Depth 300 for both, ef_search 400.
+  - 282 dev questions with cached query vectors (E10), never test. Three users each: an asker who may read the first gold document, a colleague (any user), and a guest holding one group only. Pre-filter (inside the query) against post-filter (the unfiltered top 300, forbidden chunks dropped). Exact k-NN in numpy over the permitted chunks as ground truth. No reranker (it only reorders permitted chunks) and no answers.
+- **Cost:** $0. No paid API was called: the Retriever's encoder and reranker were removed before any search.
+- **Default path unchanged:** with no user, the fused rankings equal E15's cached ones for 282 of 282 questions. Before and after the change, the sync and async retrievers returned byte-identical top-300 rankings, with stand-ins for embed and rerank. The side index gives every chunk the same BM25 score as the evaluated index (282 of 282); the order differs only among exactly tied scores (18 questions).
+- **Leaks:** 0 in 846 pairs and 294 attacks, checked against the ACL file directly. An unknown user is refused.
+- **Results** (recall against exact search over the permitted chunks; gold recall by document rank in the fused list):
+
+  | user | permitted chunks (median) | k-NN recall@10 pre / post | k-NN recall@300 pre / post | post: fused < 100 | post: fused empty | gold recall@10 pre / post | gold recall@100 pre / post |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | asker (282) | 30.9% | 0.990 / 0.982 | 0.864 / 0.467 | 12.4% | 0% | 0.921 / 0.908 | 0.975 / 0.974 |
+  | colleague (282; 139 with a readable gold doc) | 27.9% | 0.977 / 0.927 | 0.837 / 0.344 | 28.0% | 0% | 0.933 / 0.920 | 0.961 / 0.961 |
+  | guest (282; 6 with a readable gold doc) | 0.11% | 0.999 / 0.132 | 0.993 / 0.014 | 98.6% | **60.3%** | 1.000 / 1.000 | 1.000 / 1.000 |
+
+- **Filtered HNSW by ef_search** (recall@300 against exact; unfiltered at ef 400: 0.954, recall@10 0.992):
+
+  | user | ef 400 | ef 800 | ef 1600 | ef 3200 |
+  | --- | ---: | ---: | ---: | ---: |
+  | asker | 0.864 | 0.927 | 0.972 | 0.992 |
+  | colleague | 0.837 | 0.898 | 0.948 | 0.977 |
+
+- **Latency** (each query alone, 846 pairs, P50 / P95 / P99 ms): BM25 unfiltered 30 / 58 / 217, with `terms acl` 29 / 55 / 103, with the same chunks as an id list 125 / 248 / 834; k-NN unfiltered 14 / 39 / 175, with the id-list filter 97 / 259 / 688; building a user's scope in Python 7 / 12 / 21.
+- **Attacks** (the question is a private chunk's own text and stored vector): outsiders 200 runs, target found 0 times, though unfiltered it ranked first in all 200; insiders 50 runs, found first in all 50; one-user documents: the owner found it 4 of 4, other users 0 of 20; empty principal set: 0 chunks returned in 20 runs.
+- **Takeaway:**
+  - **Pre-filtering is needed for narrow access.** Post-filtering left a one-group guest with no chunks at all in 60% of pairs.
+  - For broad users, document recall was almost the same either way (gold@100 0.975 against 0.974). The loss shows in the reranker's input instead: under 100 chunks in 12-28% of pairs.
+  - **Filtering costs HNSW recall at depth:** 0.954 → 0.837-0.864 at ef 400, back to 0.948-0.972 at ef 1600 (proposed in D33, not applied).
+  - The `acl` field filter cost nothing on BM25. The +83 ms on k-NN comes from sending the id list (the same +95 ms shows on BM25), not from filtering.
+- **Failure and edge examples:**
+  1. `qst_0003`, guest of `group:slack/postmortems` (0.15% of chunks): post-filter 0 chunks from both searches; pre-filter 300.
+  2. `qst_0006`, guest of the finance-and-legal drive: post-filter 0; pre-filter 237, all its matching chunks, equal to exact search.
+  3. `qst_0264`, colleague `tommy---network-ops`: filtered HNSW kept 5 of the exact top 10 and 28% of the top 300 at ef 400. The odd id is a name matching limit ("Tommy - Network Ops").
+  4. `qst_0271`, asker `amara-diallo`: recall@300 0.26 at ef 400, yet the gold document was still first in both fused lists.
+  5. `qst_0439`, asker `john-nvidia`: the one pair where post-filtering lost a gold document from the fused top 100 (0.75 against 1.0).

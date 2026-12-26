@@ -343,8 +343,43 @@ Gates A-G are open until eval numbers exist.
   - D13's public demo and its daily cap are not built.
   - The UI was rebuilt as a local chat app instead (Minor).
 
+## D33. Permissions: filter both searches by an ACL before ranking (2026-12-26; **proposed, pending the owner**)
+- **Question:** How should per-user permissions change retrieval, so that no user sees, and no model reads, a chunk that user may not open? This answers the brief's "how would ACLs change the retrieval design in a real company?", and it decides which chunks reach Voyage and Anthropic.
+- **Options:**
+
+| Option | Cost | Latency | Leak risk | Recall for narrow access | Complexity |
+| --- | --- | --- | --- | --- | --- |
+| A. Post-filter: search everything, drop forbidden chunks from the top k | none | none | low if dropped before the reranker | poor: k shrinks, often to 0 | low |
+| B. Pre-filter on an `acl` keyword field in both indices | one field; reindex a document's chunks when its sharing changes | about 0 for BM25 (measured) | low; stale until that reindex | full | medium |
+| C. Per-tenant or per-group indices | many indices and graphs; shared documents stored once per group | one query per index plus a merge; BM25 scores not comparable across indices | lowest between tenants | full | high |
+| D. Document-level security in the engine (OpenSearch Security) | the security plugin, users and roles in the engine | like B | lowest: the app cannot forget the filter | full, if k-NN honours it (not verified) | high |
+| E. Check again at answer and citation time (with any of the above) | an API call per shown document | +1 round trip | catches staleness for what is shown | none by itself | low to medium |
+
+- **Evidence (E36, dev, $0):** 0 leaks in 846 (question, user) pairs and 294 attacks; a private chunk's own text and vector, asked by an outsider, ranked first unfiltered 200 of 200 times and never appeared filtered. Post-filtering left a one-group guest with no chunks at all in 60% of pairs, while pre-filtering returned every chunk the guest could match. For broad users document recall was nearly the same either way (gold@100 0.975 against 0.974), but the reranker got under 100 candidates in 12-28% of pairs. Filtered HNSW at ef_search 400 had recall@300 against exact search of 0.837-0.864 (unfiltered 0.954). ef_search 1600 restores 0.948-0.972. The `terms acl` filter cost nothing on BM25 (29 against 30 ms P50).
+- **Recommendation (the coding agent's, for the owner to decide):** B with E's check on what is shown. Concretely:
+  1. Put `acl` on every chunk in both indices.
+  2. Filter BM25 and k-NN inside the query; groups are expanded at query time.
+  3. Run a fail-closed check of every fused chunk, and the same check on the document endpoint.
+  4. Use ef_search 1600 for filtered k-NN queries only.
+  5. In a real deployment, add a live check of the cited documents against the source systems.
+
+  C becomes right for many separate customers; D once its k-NN behaviour is verified.
+- **What is built (a demo, not yet a choice):**
+  - `acl build` derives a synthetic ACL per document (version-hashed). The rules are in `config.toml [acl]`.
+  - `user=` is optional on Retriever, AsyncRetriever, Pipeline.ask, the server's `Ask` and `/api/doc`. Unknown users are refused; forbidden documents return 404.
+  - The BM25 side index `chunks-blocks-400-extras-meta-acl` carries `acl` and records its ACL version; a mismatch refuses search.
+  - k-NN filters by permitted chunk ids on the unchanged vector index, because a 1.26 GB copy with `acl` does not fit on Docker's 16 GB disk. It selects the same chunks but costs about +83 ms per query, all of it from sending the id list.
+  - ef_search is still 400 everywhere.
+- **Trade-offs if chosen:**
+  - A document whose sharing changes stays searchable by its old ACL until its chunks are updated.
+  - Identity here is matched by name, a stand-in for SSO.
+  - Any future cache must be keyed by the user's principals.
+  - Permitted text still goes to Voyage and Anthropic.
+- **Consequences:** with no user, retrieval is unchanged (282 of 282 identical rankings), so no evaluated number moves. If chosen with ef 1600, filtered queries need their own latency check on a host with the `acl` field on the vector index.
+- **Interview questions:** `docs/permissions.md`, section 7.
+
 ## Open
-- Permissions demo: build or write up only. Does not block Phases 0-3. Gates A-G.
+- Permissions: built and measured (E36); the design is D33, proposed and pending the owner.
 
 ## Facts checked
 - The paper's BM25 and vector baselines index title + content fields only, not metadata (`index_document_bm25.py`, `index_document_vectors.py`). Its shell agent searched the original JSON files, so it could see metadata.

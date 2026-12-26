@@ -35,6 +35,16 @@ model = "voyage-4-lite"   # D21
 [postgres]   # pgvector, compared with OpenSearch at Gate D
 url = "postgresql://postgres@127.0.0.1:5433/erb"
 
+[acl]   # synthetic permissions (D33, proposed): the benchmark ships none, so these rules make them
+# Slack channels that hold customer, people or security data; every other channel is public.
+private_slack_channels = ["customer-success", "eng-oncall", "eng-security", "finance", "incidents",
+                          "partnerships", "people-ops", "postmortems", "release-war-room", "sales",
+                          "support", "vendors"]
+private_repos = ["redwood-private-installer", "rbac-policy-bundle", "internal-tools-misc", "scratchpad"]
+public_drives = ["company"]          # shared drives open to everyone; the rest are their members'
+public_call_folders = ["all-hands"]  # Fireflies folders open to everyone; other calls are attendees'
+company_domain = "redwood"           # an email address outside it is an outside person, not a user
+
 [answering]
 model = "claude-haiku-5-5"
 effort = "low"

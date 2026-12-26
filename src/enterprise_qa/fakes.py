@@ -215,7 +215,7 @@ async def load_pipeline(seed: int = 0, scale: float = 1.0):
     load_tokenizer()
     print(f"FAKE APIS: Voyage and Anthropic are stand-ins ({len(samples.answer)} answer samples)")
     return Pipeline(retriever.search, retriever.chunks, retriever.heads, FakeAnthropic(draw),
-                    settings, budget, request_log())  # fmt: skip
+                    settings, budget, request_log(), retriever.scope)  # fmt: skip
 
 
 async def load_with_fake_rerank(seed: int = 0):
