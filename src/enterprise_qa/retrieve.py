@@ -96,6 +96,59 @@ class Retriever:
         return order, ms, getattr(self.score, "last_tokens", 0)
 
 
+class AsyncRetriever:
+    """Retriever.search without blocking, for the app: the same steps, settings and order.
+
+    OpenSearch is called over its REST API and Voyage over httpx, both with async clients, so a
+    request waiting on them holds no thread. `embed` and `rerank` can be swapped (fakes.py).
+    """
+
+    def __init__(self, base: Retriever) -> None:
+        import httpx
+
+        self.chunks, self.heads = base.chunks, base.heads
+        self.keyword, self.vector = base.keyword, base.vector
+        self.encoder, self.scorer = base.encoder, base.score
+        self.opensearch = httpx.AsyncClient(base_url=load_config().bm25.url, timeout=120)
+        auth = {"Authorization": base.score.client.headers["Authorization"]}
+        self.voyage = httpx.AsyncClient(headers=auth, timeout=60)
+
+    async def embed(self, question: str):
+        return await self.encoder.aencode_query(question, self.voyage)
+
+    async def rerank(self, question: str, texts: Sequence[str]) -> list[float]:
+        return await self.scorer.ascore(question, texts, self.voyage)
+
+    async def _ids(self, index: str, body: dict) -> list[str]:
+        response = await self.opensearch.post(f"/{index}/_search", json=body)
+        response.raise_for_status()
+        return [h["_id"] for h in response.json()["hits"]["hits"]]
+
+    async def search(self, question: str) -> tuple[list[str], dict[str, float], int]:
+        ms: dict[str, float] = {}
+        start = time.perf_counter()
+
+        def lap(step: str, began: float) -> float:
+            now = time.perf_counter()
+            ms[step] = (now - began) * 1000
+            return now
+
+        vector = await self.embed(question)
+        t = lap("embed", start)
+        bm25 = await self._ids(self.keyword, search_body(question, DEPTH))
+        t = lap("bm25", t)
+        knn = {"vector": vector.tolist(), "k": DEPTH, "method_parameters": {"ef_search": EF_SEARCH}}
+        body = {"size": DEPTH, "_source": False, "query": {"knn": {"embedding": knn}}}
+        dense = await self._ids(self.vector, body)
+        t = lap("knn", t)
+        fused = fuse([bm25, dense])[:DEPTH]
+        texts = [with_header(self.chunks[i], self.heads) for i in fused[:DEPTH_RERANK]]
+        order = reorder(fused, await self.rerank(question, texts), DEPTH_RERANK)
+        lap("rerank", t)
+        ms["total"] = (time.perf_counter() - start) * 1000
+        return order, ms, getattr(self.scorer, "last_tokens", 0)
+
+
 def cache() -> Path:
     return load_config().paths.cache / "retrieve"
 

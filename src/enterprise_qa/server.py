@@ -14,7 +14,7 @@ thread pool.
 """
 
 import os
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -56,9 +56,9 @@ async def lifespan(_: FastAPI):
     if os.environ.get("QA_FAKE_APIS") == "1":  # load tests of our own capacity, $0
         from enterprise_qa.fakes import load_pipeline
 
-        pipeline = load_pipeline()
+        pipeline = await load_pipeline()
     else:
-        pipeline = Pipeline.load()
+        pipeline = await Pipeline.load()
     by_doc: dict[str, list[str]] = {}
     for chunk_id, chunk in pipeline.chunks.items():
         by_doc.setdefault(chunk.doc_id, []).append(chunk_id)
@@ -73,9 +73,10 @@ app = FastAPI(title="Enterprise search with citations", lifespan=lifespan)
 
 
 @app.post("/api/ask", response_class=EventSourceResponse)
-def ask(body: Ask) -> Iterator[ServerSentEvent]:
+async def ask(body: Ask) -> AsyncIterator[ServerSentEvent]:
+    """Async, so streaming an event needs no thread from the pool (E33)."""
     pipeline: Pipeline = state["pipeline"]
-    for event in pipeline.ask(body.question.strip(), body.tag):
+    async for event in pipeline.ask(body.question.strip(), body.tag):
         yield ServerSentEvent(event=event.kind, data=event)
 
 

@@ -722,6 +722,14 @@ def connect() -> anthropic.Anthropic:
     return anthropic.Anthropic(max_retries=0, timeout=TIMEOUT_S)  # call_model does the retries
 
 
+def connect_async() -> anthropic.AsyncAnthropic:
+    """The same client without blocking, for the app."""
+    load_dotenv(ROOT / ".env")
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise SystemExit("ANTHROPIC_API_KEY is not set. Add it to .env")
+    return anthropic.AsyncAnthropic(max_retries=0, timeout=TIMEOUT_S)  # the app retries
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Answer questions from retrieved documents")
     parser.add_argument("retrieval", type=Path, help="retrieval run, one JSON object per line")

@@ -1,5 +1,5 @@
+import asyncio
 import json
-import threading
 from types import SimpleNamespace
 
 import pytest
@@ -34,25 +34,24 @@ CANDIDATES_PROMPT = "Do not\n  pick one"
 
 
 class FakeStream:
-    def __init__(self, pieces, gate=None):
+    def __init__(self, pieces, delay=0.0):
         self.pieces, self.sent = pieces, []
-        self.gate = gate  # when set, each piece waits for it: a slow stream
+        self.delay = delay  # seconds before each piece: a slow stream
         self.text_stream = self._pieces()
 
-    def _pieces(self):
+    async def _pieces(self):
         for piece in self.pieces:
-            if self.gate is not None:
-                self.gate.wait(1)
+            await asyncio.sleep(self.delay)
             self.sent.append(piece)
             yield piece
 
-    def __enter__(self):
+    async def __aenter__(self):
         return self
 
-    def __exit__(self, *_):
+    async def __aexit__(self, *_):
         return False
 
-    def get_final_message(self):
+    async def get_final_message(self):
         return message("".join(self.pieces))
 
     @property
@@ -66,11 +65,11 @@ class FakeClient:
     def __init__(self, verdict, pieces, quotes, candidate_pieces=None, slow_plain=False):
         self.verdict, self.pieces, self.quotes = verdict, pieces, quotes
         self.candidate_pieces = candidate_pieces if candidate_pieces is not None else pieces
-        self.slow_plain = threading.Event() if slow_plain else None
+        self.slow_plain = 0.02 if slow_plain else 0.0
         self.streams: dict[str, FakeStream] = {}
         self.messages = self
 
-    def create(self, **request):
+    async def create(self, **request):
         if "verdict" in json.dumps(request["output_config"]):
             return message(json.dumps({"verdict": self.verdict, "blocks": [1], "note": "n"}))
         return message(json.dumps({"quotes": self.quotes}))
@@ -83,13 +82,31 @@ class FakeClient:
         return self.streams["plain"]
 
 
+async def found(_):
+    return ["a#0", "b#0"], {"embed": 1.0, "total": 5.0}, 0
+
+
+class Run:
+    """The pipeline with fakes; ask() returns the list of events."""
+
+    def __init__(self, pipeline):
+        self.pipeline = pipeline
+
+    def ask(self, question, tag=""):
+        async def collect():
+            return [event async for event in self.pipeline.ask(question, tag)]
+
+        return asyncio.run(collect())
+
+
 def pipeline(tmp_path, client, search=None):
     config = load_config()
     settings = config.answering
     ledger = Ledger(tmp_path / "spend.jsonl", {"anthropic": 1.0})
     budget = Budget(ledger, settings.model, config.prices[settings.model], run="test")
-    search = search or (lambda q: (["a#0", "b#0"], {"embed": 1.0, "total": 5.0}, 0))
-    return Pipeline(search, CHUNKS, HEADS, client, settings, budget, tmp_path / "log.jsonl")
+    pipe = Pipeline(search or found, CHUNKS, HEADS, client, settings, budget,
+                    tmp_path / "log.jsonl")  # fmt: skip
+    return Run(pipe)
 
 
 def test_events_come_in_order_with_verified_quotes(tmp_path):
@@ -142,8 +159,8 @@ def test_an_abstention_streams_no_tokens_and_skips_quotes(tmp_path):
 
 
 def test_a_failed_search_still_ends_with_done(tmp_path):
-    def broken(_):
-        raise SystemExit("Voyage 503: unavailable")
+    async def broken(_):
+        raise RuntimeError("Voyage 503: unavailable")
 
     events = list(pipeline(tmp_path, FakeClient("sufficient", [], []), broken).ask("Anything?"))
     assert [e.kind for e in events] == ["error", "done"]

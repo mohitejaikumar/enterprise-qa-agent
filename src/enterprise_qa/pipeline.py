@@ -19,16 +19,18 @@ The evaluated pipeline (E30) answered with the plain prompt first and ran S2 on 
 afterwards. Here S2 runs first; the context, prompts and settings are the same.
 
 Every paid call goes through the spend ledger. `done` is always the last event.
+
+All of it is async (E33): a request waiting on an API holds no thread, so the server streams
+an event without first waiting for a free thread, as a blocking generator would.
 """
 
 import argparse
+import asyncio
 import json
-import queue
 import threading
 import time
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -40,7 +42,6 @@ from enterprise_qa.answering import (
     NO_ANSWER,
     RETRY_WAITS_S,
     Budget,
-    call_model,
     max_input_tokens,
     parse_reply,
     worst_case_usd,
@@ -67,12 +68,10 @@ from enterprise_qa.schemas import Answer, ContextChunk, Sentence
 from enterprise_qa.spend import Ledger
 
 QUOTE_GROUP_CITATIONS = 8  # citations per quote call; E30's slowest quote calls had 20 or more
-QUOTE_WORKERS = 4
-CALL_WORKERS = 64  # S2 and two answers per question at once: about 20 questions in flight
 
 
 class Search(Protocol):
-    def __call__(self, question: str) -> tuple[list[str], dict[str, float], int]: ...
+    async def __call__(self, question: str) -> tuple[list[str], dict[str, float], int]: ...
 
 
 def request_log() -> Path:
@@ -143,7 +142,7 @@ class Pipeline:
         search: Search,
         chunks: Mapping[str, Chunk],
         heads: Mapping[str, str],
-        client: anthropic.Anthropic,
+        client: anthropic.AsyncAnthropic,
         settings: Answering,
         budget: Budget,
         log: Path | None = None,
@@ -152,44 +151,56 @@ class Pipeline:
         self.client, self.settings, self.budget = client, settings, budget
         self.log = log
         self._log_lock = threading.Lock()
-        self._pool = ThreadPoolExecutor(QUOTE_WORKERS * 4)
-        self._calls = ThreadPoolExecutor(CALL_WORKERS)
 
     @classmethod
-    def load(cls) -> "Pipeline":
-        from enterprise_qa.answering import connect
-        from enterprise_qa.retrieve import Retriever
+    async def load(cls) -> "Pipeline":
+        from enterprise_qa.answering import connect_async
+        from enterprise_qa.retrieve import AsyncRetriever, Retriever
 
-        retriever = Retriever()
+        retriever = AsyncRetriever(Retriever())
         config = load_config()
         settings = config.answering
         price = config.prices[settings.model]
         ledger = Ledger(config.spend.ledger, config.spend.caps_usd)
         budget = Budget(ledger, settings.model, price, run="app")
-        retriever.search("warm up")  # first calls open connections; keep them off a reader
+        await retriever.search("warm up")  # first calls open connections; keep them off a reader
         load_tokenizer()  # cuts the last chunk to the context budget
-        return cls(retriever.search, retriever.chunks, retriever.heads, connect(), settings,
-                   budget, request_log())  # fmt: skip
+        return cls(retriever.search, retriever.chunks, retriever.heads, connect_async(),
+                   settings, budget, request_log())  # fmt: skip
 
     # --- paid calls ---
 
-    def _paid(self, request: dict[str, Any]) -> tuple[anthropic.types.Message, float, float]:
-        """A non-streaming call: the reply, its wall time in ms and its cost."""
+    async def _call(self, request: dict[str, Any]) -> anthropic.types.Message:
+        """A non-streaming call, retried only when the API turned it away."""
+        for wait in (*RETRY_WAITS_S, None):
+            try:
+                return await self.client.messages.create(**request)
+            except (anthropic.RateLimitError, anthropic.OverloadedError,
+                    anthropic.ServiceUnavailableError) as e:  # fmt: skip
+                if wait is None:
+                    raise
+                wait = max(wait, float(e.response.headers.get("retry-after", 0)))
+                retries.note("anthropic", str(request.get("model")), e.status_code, wait)
+                await asyncio.sleep(wait)
+        raise AssertionError("unreachable")
+
+    async def _paid(self, request: dict[str, Any]) -> tuple[anthropic.types.Message, float]:
+        """A non-streaming call: the reply and its cost."""
         reserved = worst_case_usd(request, self.budget.price)
         self.budget.reserve(reserved)
         try:
-            message, ms = call_model(self.client, request)
-        except anthropic.APIStatusError:
+            message = await self._call(request)
+        except BaseException:  # turned away, failed or cancelled: what it cost is unknown
             self.budget.release(reserved)
             raise
-        return message, ms, self.budget.settle(reserved, message.usage)
+        return message, self.budget.settle(reserved, message.usage)
 
-    def _s2(self, question: str, context: Sequence[ContextChunk]) -> tuple[str, str, float]:
+    async def _s2(self, question: str, context: Sequence[ContextChunk]) -> tuple[str, str, float]:
         """Verdict, note and cost. A failed check is "unchecked", which answers plainly."""
         request = s2_request(question, context, self.heads, self.settings.model,
                              self.settings.effort)  # fmt: skip
         try:
-            message, _, usd = self._paid(request)
+            message, usd = await self._paid(request)
         except anthropic.APIError as e:
             return "unchecked", f"check failed: {type(e).__name__}", 0.0
         try:
@@ -202,40 +213,33 @@ class Pipeline:
         except (ValueError, KeyError, TypeError) as e:
             return "unchecked", f"check failed: {e}", usd
 
-    def _stream(self, request: dict[str, Any], stop: threading.Event | None = None):
-        """Yield the reply's text pieces, then return the final message. Retries only when
-        turned away before any text arrived.
-
-        Once `stop` is set the stream ends at its next piece and returns the message so far,
-        or None if no request was sent yet."""
+    async def _stream(self, request: dict[str, Any], pieces: asyncio.Queue, streams: list):
+        """Put the reply's text pieces on the queue and return the final message. Retries only
+        when turned away before any text arrived. Each stream opened is added to `streams`,
+        so a cancelled caller can read what was used."""
         for wait in (*RETRY_WAITS_S, None):
             sent = False
-            if stop is not None and stop.is_set():
-                return None
             try:
-                with self.client.messages.stream(**request) as stream:
-                    for text in stream.text_stream:
-                        if stop is not None and stop.is_set():
-                            return stream.current_message_snapshot
+                async with self.client.messages.stream(**request) as stream:
+                    streams.append(stream)
+                    async for text in stream.text_stream:
                         sent = True
-                        yield text
-                    return stream.get_final_message()
+                        pieces.put_nowait(("text", text))
+                    return await stream.get_final_message()
             except (anthropic.RateLimitError, anthropic.OverloadedError,
                     anthropic.ServiceUnavailableError) as e:  # fmt: skip
                 if sent or wait is None:
                     raise
                 retries.note("anthropic", str(request.get("model")), e.status_code, wait)
-                time.sleep(wait)
+                await asyncio.sleep(wait)
         raise AssertionError("unreachable")
 
-    def _quotes(self, answer: Answer) -> tuple[list[Quote], float]:
-        groups = quote_groups(answer.sentences)
-
-        def one(group: tuple[int, int]):
+    async def _quotes(self, answer: Answer) -> tuple[list[Quote], float]:
+        async def one(group: tuple[int, int]):
             a, b = group
             part = answer.model_copy(update={"sentences": answer.sentences[a:b]})
             request = attach_request(part, self.settings.model, self.settings.effort)
-            message, _, usd = self._paid(request)
+            message, usd = await self._paid(request)
             if message.stop_reason != "end_turn":
                 return [], usd
             reply = "".join(x.text for x in message.content if x.type == "text")
@@ -243,7 +247,7 @@ class Pipeline:
             return [q.model_copy(update={"sentence": q.sentence + a}) for q in found], usd
 
         found, usd = [], 0.0
-        for quotes, cost in self._pool.map(one, groups):
+        for quotes, cost in await asyncio.gather(*map(one, quote_groups(answer.sentences))):
             found += quotes
             usd += cost
         quoted = attach_quotes(answer, found)
@@ -264,7 +268,7 @@ class Pipeline:
 
     # --- one question ---
 
-    def ask(self, question: str, tag: str = "") -> Iterator[Event]:
+    async def ask(self, question: str, tag: str = "") -> AsyncIterator[Event]:
         start = time.perf_counter()
         done = Done(request_id=uuid.uuid4().hex[:12], question=question, tag=tag, total_ms=0)
 
@@ -272,8 +276,9 @@ class Pipeline:
             return (time.perf_counter() - start) * 1000
 
         stage = "retrieve"
+        answers: list[Speculative] = []
         try:
-            order, ms, _ = self.search(question)
+            order, ms, _ = await self.search(question)
             done.ms.update({k: v for k, v in ms.items() if k != "total"})
             done.ms["retrieve"] = ms.get("total", since())
             t = time.perf_counter()
@@ -291,10 +296,11 @@ class Pipeline:
                 if (bound := max_input_tokens(request)) > MAX_PROMPT_TOKENS:
                     raise ValueError(f"prompt of up to {bound} tokens is too large")
             t = time.perf_counter()
-            check = self._calls.submit(self._s2, question, context)
-            plain, candidates = (Speculative(self, request) for request in requests)
+            check = asyncio.create_task(self._s2(question, context))
+            answers = [Speculative(self, request) for request in requests]
+            plain, candidates = answers
             try:
-                verdict, note, usd = check.result()
+                verdict, note, usd = await check
                 done.ms["s2"] = (time.perf_counter() - t) * 1000
                 done.usd += usd
                 chosen, other = (
@@ -306,37 +312,36 @@ class Pipeline:
                 yield RouteEvent(verdict=verdict, style=done.style, note=note)
 
                 stage = "answer"
-                yield from self._answer(chosen, context, done, since)
-            finally:  # also when the reader leaves: stop both answers and pay what they used
-                for answer in (plain, candidates):
+                async for event in self._answer(chosen, context, done, since):
+                    yield event
+            finally:  # also when the reader leaves: stop what still runs, without waiting here
+                check.cancel()
+                for answer in answers:
                     answer.cancel()
-                for answer in (plain, candidates):
-                    answer.future.result()
-                    done.usd += answer.usd
         except Exception as e:  # noqa: BLE001 - every failure becomes an event, then done
             done.error = f"{stage}: {type(e).__name__}: {e}"
             yield ErrorEvent(stage=stage, message=f"{type(e).__name__}: {e}")
-        except SystemExit as e:  # the Voyage clients exit on an API error
+        except SystemExit as e:  # the spend checks exit when a cap would be passed
             done.error = f"{stage}: {e}"
             yield ErrorEvent(stage=stage, message=str(e))
+        if answers:  # each settles its own cost as it ends
+            await asyncio.gather(*(a.task for a in answers), return_exceptions=True)
+            done.usd += sum(a.usd for a in answers)
         done.total_ms = since()
         self._write(done)
         yield done
 
-    def _answer(self, chosen: "Speculative", context, done: Done, since) -> Iterator[Event]:
+    async def _answer(
+        self, chosen: "Speculative", context, done: Done, since
+    ) -> AsyncIterator[Event]:
         hold = Holdback()
-        pieces = chosen.read()
-        while True:
-            try:
-                text = next(pieces)
-            except StopIteration as end:
-                message = end.value
-                break
+        async for text in chosen.read():
             if out := hold.feed(text):
                 if done.ttft_ms is None:
                     done.ttft_ms = since()
                 yield Token(text=out)
         done.ms["answer"] = (time.perf_counter() - chosen.started) * 1000
+        message = chosen.message
         if message is None or message.stop_reason != "end_turn":
             raise RuntimeError(f"answer stopped: {message and message.stop_reason}")
         reply = "".join(b.text for b in message.content if b.type == "text")
@@ -355,7 +360,7 @@ class Pipeline:
                         context=list(context), model=self.settings.model, input_tokens=0,
                         output_tokens=0, usd=0.0, latency_ms=0.0)  # fmt: skip
         try:
-            quotes, usd = self._quotes(answer)
+            quotes, usd = await self._quotes(answer)
         finally:
             done.ms["quotes"] = (time.perf_counter() - t) * 1000
         done.usd += usd
@@ -369,80 +374,91 @@ class Pipeline:
             f.write(done.model_dump_json() + "\n")
 
 
+class Speculative:
+    """One answer streaming in its own task, to be read or cancelled (Gate G, A3).
+
+    Pieces go through a queue and end with ("end", message) or ("error", exception).
+    Cancelling the task closes the stream at once. The answer still pays what it used, read
+    from the message so far; that can miss thinking and text tokens not yet counted, so the
+    cost of a cancelled answer is a lower bound.
+    """
+
+    def __init__(self, pipeline: Pipeline, request: dict[str, Any]) -> None:
+        self.pipeline, self.request = pipeline, request
+        self.pieces: asyncio.Queue = asyncio.Queue()
+        self.streams: list = []
+        self.message = None
+        self.usd = 0.0
+        self.started = time.perf_counter()
+        self.task = asyncio.create_task(self._run())
+
+    def cancel(self) -> None:
+        self.task.cancel()
+
+    def _used(self):
+        for stream in reversed(self.streams):
+            try:
+                return stream.current_message_snapshot.usage
+            except AssertionError:  # no message started on this stream yet
+                continue
+        return None
+
+    async def _run(self) -> None:
+        budget = self.pipeline.budget
+        reserved = worst_case_usd(self.request, budget.price)
+        try:
+            budget.reserve(reserved)
+        except (Exception, SystemExit) as e:  # e.g. the spend cap; the reader raises it
+            self.pieces.put_nowait(("error", e))
+            return
+        settled = False
+        try:
+            message = await self.pipeline._stream(self.request, self.pieces, self.streams)
+            self.usd = budget.settle(reserved, message.usage)
+            settled = True
+            self.pieces.put_nowait(("end", message))
+        except asyncio.CancelledError:
+            if (usage := self._used()) is not None:
+                self.usd = budget.settle(reserved, usage)
+                settled = True
+            raise
+        except Exception as e:  # noqa: BLE001 - passed on to the reader
+            self.pieces.put_nowait(("error", e))
+        finally:
+            if not settled:  # turned away, failed, or cancelled before any message started
+                budget.release(reserved)
+
+    async def read(self) -> AsyncIterator[str]:
+        """Yield the text pieces; the final message is then in `self.message`."""
+        while True:
+            kind, value = await self.pieces.get()
+            if kind == "text":
+                yield value
+            elif kind == "end":
+                self.message = value
+                return
+            else:
+                raise value
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     cli = argparse.ArgumentParser(description="Ask one question through the app's pipeline")
     cli.add_argument("question")
     cli.add_argument("--tag", default="cli")
     args = cli.parse_args(argv)
-    pipeline = Pipeline.load()
-    for event in pipeline.ask(args.question, args.tag):
-        if isinstance(event, Token):
-            print(event.text, end="", flush=True)
-        elif isinstance(event, Sources):
-            print(f"[{len(event.blocks)} blocks]")
-        else:
-            print(f"\n{event.model_dump_json(exclude={'sentences', 'quotes'})}")
+
+    async def run() -> None:
+        pipeline = await Pipeline.load()
+        async for event in pipeline.ask(args.question, args.tag):
+            if isinstance(event, Token):
+                print(event.text, end="", flush=True)
+            elif isinstance(event, Sources):
+                print(f"[{len(event.blocks)} blocks]")
+            else:
+                print(f"\n{event.model_dump_json(exclude={'sentences', 'quotes'})}")
+
+    asyncio.run(run())
 
 
 if __name__ == "__main__":
     main()
-
-
-class Speculative:
-    """One answer streamed in a background thread, to be read or cancelled (Gate G, A3).
-
-    Pieces go through a queue and end with ("end", message) or ("error", exception). A
-    cancelled answer stops at its next text piece and pays what it used so far: the usage of
-    the message so far, which can miss thinking tokens not yet counted, so its cost is a lower
-    bound.
-    """
-
-    def __init__(self, pipeline: Pipeline, request: dict[str, Any]) -> None:
-        self.pipeline, self.request = pipeline, request
-        self.pieces: queue.Queue = queue.Queue()
-        self.stop = threading.Event()
-        self.usd = 0.0
-        self.started = time.perf_counter()
-        self.future = pipeline._calls.submit(self._run)
-
-    def cancel(self) -> None:
-        self.stop.set()
-
-    def _run(self) -> None:
-        budget = self.pipeline.budget
-        reserved = worst_case_usd(self.request, budget.price)
-        try:
-            budget.reserve(reserved)
-        except Exception as e:  # noqa: BLE001 - e.g. the spend cap; the reader raises it
-            self.pieces.put(("error", e))
-            return
-        settled = False
-        try:
-            pieces = self.pipeline._stream(self.request, self.stop)
-            while True:
-                try:
-                    text = next(pieces)
-                except StopIteration as end:
-                    message = end.value
-                    break
-                self.pieces.put(("text", text))
-            if message is not None:
-                self.usd = budget.settle(reserved, message.usage)
-                settled = True
-            self.pieces.put(("end", message))
-        except Exception as e:  # noqa: BLE001 - passed on to the reader
-            self.pieces.put(("error", e))
-        finally:
-            if not settled:  # turned away, or stopped before the request was sent
-                budget.release(reserved)
-
-    def read(self):
-        """Yield the text pieces, then return the final message (None if cancelled first)."""
-        while True:
-            kind, value = self.pieces.get()
-            if kind == "text":
-                yield value
-            elif kind == "end":
-                return value
-            else:
-                raise value

@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 from test_pipeline import pipeline
@@ -28,8 +29,8 @@ def test_samples_split_the_answer_only_where_s2_ran_first(tmp_path):
 
 def test_fake_apis_run_the_whole_pipeline(tmp_path):
     draw = _Draw(samples(), seed=1, scale=0.0)
-    assert FakeEncoder(draw, 8).encode(["q"]).shape == (1, 8)
-    assert FakeReranker(draw)("q", ["a", "b", "c"]) == [3.0, 2.0, 1.0]
+    assert asyncio.run(FakeEncoder(draw, 8)("q")).shape == (8,)
+    assert asyncio.run(FakeReranker(draw)("q", ["a", "b", "c"])) == [3.0, 2.0, 1.0]
     events = list(pipeline(tmp_path, FakeAnthropic(draw)).ask("Anything?"))
     kinds = [e.kind for e in events]
     assert kinds[:2] == ["sources", "route"] and kinds[-3:] == ["answer", "quotes", "done"]

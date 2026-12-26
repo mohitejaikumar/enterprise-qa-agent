@@ -15,10 +15,10 @@ Nothing here touches the real spend ledger or request log: fake usage goes to
 data/cache/fake/spend.jsonl and requests to data/logs/app-requests-fake.jsonl.
 """
 
+import asyncio
 import json
 import random
 import threading
-import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -91,8 +91,8 @@ class _Draw:
         with self.lock:
             return self.rng.random() < p
 
-    def wait(self, ms: float) -> None:
-        time.sleep(ms * self.scale / 1000)
+    async def wait(self, ms: float) -> None:
+        await asyncio.sleep(ms * self.scale / 1000)
 
 
 class FakeEncoder:
@@ -101,20 +101,20 @@ class FakeEncoder:
     def __init__(self, draw: _Draw, dims: int) -> None:
         self.draw, self.dims = draw, dims
 
-    def encode(self, texts: Sequence[str], input_type: str = "query") -> np.ndarray:
-        self.draw.wait(self.draw.ms(self.draw.samples.embed))
-        vectors = np.random.default_rng().standard_normal((len(texts), self.dims))
-        return (vectors / np.linalg.norm(vectors, axis=1, keepdims=True)).astype(np.float32)
+    async def __call__(self, question: str) -> np.ndarray:
+        await self.draw.wait(self.draw.ms(self.draw.samples.embed))
+        vector = np.random.default_rng().standard_normal(self.dims)
+        return (vector / np.linalg.norm(vector)).astype(np.float32)
 
 
 class FakeReranker:
     """Voyage rerank: waits, then keeps the fused order."""
 
     def __init__(self, draw: _Draw) -> None:
-        self.draw, self.last_tokens = draw, 0
+        self.draw = draw
 
-    def __call__(self, query: str, documents: Sequence[str]) -> list[float]:
-        self.draw.wait(self.draw.ms(self.draw.samples.rerank))
+    async def __call__(self, query: str, documents: Sequence[str]) -> list[float]:
+        await self.draw.wait(self.draw.ms(self.draw.samples.rerank))
         return [float(len(documents) - i) for i in range(len(documents))]
 
 
@@ -141,21 +141,21 @@ class FakeStream:
         self.sent: list[str] = []
         self.text_stream = self._stream()
 
-    def _stream(self):
-        self.draw.wait(self.first)
+    async def _stream(self):
+        await self.draw.wait(self.first)
         gap = max(0.0, self.whole - self.first) / max(1, len(self.pieces))
         for piece in self.pieces:
             self.sent.append(piece)
             yield piece
-            self.draw.wait(gap)
+            await self.draw.wait(gap)
 
-    def __enter__(self):
+    async def __aenter__(self):
         return self
 
-    def __exit__(self, *_):
+    async def __aexit__(self, *_):
         return False
 
-    def get_final_message(self):
+    async def get_final_message(self):
         return _message(self.text, output_tokens=len(self.text) // 4)
 
     @property
@@ -170,12 +170,12 @@ class FakeAnthropic:
         self.draw = draw
         self.messages = self
 
-    def create(self, **request):
+    async def create(self, **request):
         if "verdict" in json.dumps(request.get("output_config", {})):
-            self.draw.wait(self.draw.ms(self.draw.samples.s2))
+            await self.draw.wait(self.draw.ms(self.draw.samples.s2))
             verdict = "candidates" if self.draw.chance(CANDIDATES_SHARE) else "sufficient"
             return _message(json.dumps({"verdict": verdict, "blocks": [1], "note": "fake"}))
-        self.draw.wait(self.draw.ms(self.draw.samples.quotes))
+        await self.draw.wait(self.draw.ms(self.draw.samples.quotes))
         return _message(json.dumps({"quotes": []}))
 
     def stream(self, **request):
@@ -183,29 +183,30 @@ class FakeAnthropic:
         return FakeStream(self.draw, fake_answer(sentences))
 
 
-def load_pipeline(seed: int = 0, scale: float = 1.0):
+async def load_pipeline(seed: int = 0, scale: float = 1.0):
     """The app's pipeline with the paid APIs replaced, everything else as in Pipeline.load."""
     from enterprise_qa.answering import Budget
     from enterprise_qa.chunking import load_tokenizer
     from enterprise_qa.config import load_config
     from enterprise_qa.pipeline import Pipeline
     from enterprise_qa.pipeline import request_log as real_log
-    from enterprise_qa.retrieve import Retriever
+    from enterprise_qa.retrieve import AsyncRetriever, Retriever
     from enterprise_qa.spend import Ledger
 
     samples = Samples.from_log(real_log())
     if not samples.answer:
         raise SystemExit("no E31 load-test rows (tag ramp-uN) in the request log to draw from")
     draw = _Draw(samples, seed, scale)
-    retriever = Retriever()
-    mapping = retriever.client.indices.get_mapping(index=retriever.vector)
+    base = Retriever()
+    mapping = base.client.indices.get_mapping(index=base.vector)
     dims = next(iter(mapping.values()))["mappings"]["properties"]["embedding"]["dimension"]
-    retriever.encoder, retriever.score = FakeEncoder(draw, dims), FakeReranker(draw)
+    retriever = AsyncRetriever(base)
+    retriever.embed, retriever.rerank = FakeEncoder(draw, dims), FakeReranker(draw)
     config = load_config()
     settings = config.answering
     ledger = Ledger(config.paths.cache / "fake" / "spend.jsonl", {"anthropic": 1e9})
     budget = Budget(ledger, settings.model, config.prices[settings.model], run="fake")
-    retriever.search("warm up")
+    await retriever.search("warm up")
     load_tokenizer()
     print(f"FAKE APIS: Voyage and Anthropic are stand-ins ({len(samples.answer)} answer samples)")
     return Pipeline(retriever.search, retriever.chunks, retriever.heads, FakeAnthropic(draw),

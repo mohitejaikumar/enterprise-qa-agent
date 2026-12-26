@@ -28,7 +28,7 @@ from enterprise_qa import retries
 from enterprise_qa.chunk_eval import DEPTH, Ranking, score_ranking
 from enterprise_qa.chunking import Chunk, load_chunks
 from enterprise_qa.config import ROOT, load_config
-from enterprise_qa.embed_eval import SUBSET_STRATEGY
+from enterprise_qa.embed_eval import SUBSET_STRATEGY, post_voyage
 from enterprise_qa.retrieval_metrics import Scores, bootstrap_means, percentile
 from enterprise_qa.spend import Ledger
 from enterprise_qa.stack_eval import load, split_questions
@@ -205,28 +205,13 @@ class VoyageReranker:
     def usd(self, tokens: int) -> float:
         return self.price.usd(max(0, self.used() + tokens - self.FREE_TOKENS), 0)
 
-    def __call__(self, query: str, documents: Sequence[str]) -> list[float]:
+    def _body(self, query: str, documents: Sequence[str]) -> dict:
         estimate = (len(query) // 3) * len(documents) + sum(len(d) // 3 for d in documents)
         self.ledger.check(self.price.provider, self.usd(2 * estimate))
-        body = {
-            "query": query,
-            "documents": list(documents),
-            "model": self.model,
-            "truncation": True,
-        }
-        for attempt in range(10):
-            response = self.client.post(self.URL, json=body)
-            if response.status_code == 429 or response.status_code >= 500:
-                wait = min(60, 2**attempt)
-                retries.note("voyage", self.model, response.status_code, wait)
-                time.sleep(wait)
-                continue
-            if response.is_error:  # the body names the problem and never holds the key
-                raise SystemExit(f"Voyage {response.status_code}: {response.text[:300]}")
-            reply = response.json()
-            break
-        else:
-            raise SystemExit("Voyage kept refusing: too many requests or server errors")
+        return {"query": query, "documents": list(documents), "model": self.model,
+                "truncation": True}  # fmt: skip
+
+    def _scores(self, reply: dict, n: int) -> list[float]:
         items = reply.get("data") or reply.get("results")
         tokens = (reply.get("usage") or {}).get("total_tokens") or reply.get("total_tokens")
         if items is None or tokens is None:
@@ -236,10 +221,30 @@ class VoyageReranker:
             input_tokens=tokens, output_tokens=0, usd=self.usd(tokens),
         )  # fmt: skip
         self.last_tokens = tokens
-        scores = [0.0] * len(documents)
+        scores = [0.0] * n
         for item in items:
             scores[item["index"]] = item["relevance_score"]
         return scores
+
+    def __call__(self, query: str, documents: Sequence[str]) -> list[float]:
+        body = self._body(query, documents)
+        for attempt in range(10):
+            response = self.client.post(self.URL, json=body)
+            if response.status_code == 429 or response.status_code >= 500:
+                wait = min(60, 2**attempt)
+                retries.note("voyage", self.model, response.status_code, wait)
+                time.sleep(wait)
+                continue
+            if response.is_error:  # the body names the problem and never holds the key
+                raise SystemExit(f"Voyage {response.status_code}: {response.text[:300]}")
+            return self._scores(response.json(), len(documents))
+        raise SystemExit("Voyage kept refusing: too many requests or server errors")
+
+    async def ascore(self, query: str, documents: Sequence[str], client) -> list[float]:
+        """The same call without blocking, for the app; `client` is an httpx.AsyncClient."""
+        body = self._body(query, documents)
+        reply = await post_voyage(client, self.URL, body, self.model)
+        return self._scores(reply, len(documents))
 
 
 class LocalReranker:

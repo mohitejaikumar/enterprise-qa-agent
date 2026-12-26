@@ -170,6 +170,19 @@ class VoyageEmbedder:
             return response.json()
         raise SystemExit("Voyage kept refusing: too many requests or server errors")
 
+    async def aencode_query(self, text: str, client) -> np.ndarray:
+        """One query vector without blocking, for the app; `client` is an httpx.AsyncClient."""
+        self.ledger.check(self.price.provider, self.usd(2 * (len(text) // 3)))
+        body = {"input": [text], "model": self.model.name, "input_type": "query"}
+        reply = await post_voyage(client, self.URL, body, self.model.name)
+        tokens = reply["usage"]["total_tokens"]
+        self.ledger.record(
+            provider=self.price.provider, model=self.model.name, run="embed-eval",
+            input_tokens=tokens, output_tokens=0, usd=self.usd(tokens),
+        )  # fmt: skip
+        vector = np.asarray(reply["data"][0]["embedding"], dtype=np.float32)
+        return vector / np.linalg.norm(vector)
+
     def encode(
         self, texts: Sequence[str], sizes: Sequence[int] | None = None, input_type: str = "document"
     ) -> np.ndarray:
@@ -194,6 +207,23 @@ class VoyageEmbedder:
             start = end
         vectors = np.asarray(out, dtype=np.float32)
         return vectors / np.linalg.norm(vectors, axis=1, keepdims=True)
+
+
+async def post_voyage(client, url: str, body: dict, model: str) -> dict:
+    """POST to Voyage without blocking, retrying refusals as the blocking clients do."""
+    import asyncio
+
+    for attempt in range(10):
+        response = await client.post(url, json=body)
+        if response.status_code == 429 or response.status_code >= 500:
+            wait = min(60, 2**attempt)
+            retries.note("voyage", model, response.status_code, wait)
+            await asyncio.sleep(wait)
+            continue
+        if response.is_error:  # the body names the problem and never holds the key
+            raise RuntimeError(f"Voyage {response.status_code}: {response.text[:300]}")
+        return response.json()
+    raise RuntimeError("Voyage kept refusing: too many requests or server errors")
 
 
 def embedder(model: Model):
