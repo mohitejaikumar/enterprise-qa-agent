@@ -3,10 +3,11 @@
 Every strategy shares one size limit and puts the document title in front of every chunk, so a
 difference in scores comes from where the cuts are. Sizes are tokens of the embedding model.
 
-    uv run --group embeddings python -m enterprise_qa.chunking build STRATEGY [--force]
+    uv run --group embeddings python -m enterprise_qa.chunking build STRATEGY [--full] [--force]
     uv run --group embeddings python -m enterprise_qa.chunking show STRATEGY DOC_ID
 
-`build` covers the 50K subset and writes data/cache/chunks/STRATEGY.parquet.
+`build` covers the 50K subset and writes data/cache/chunks/STRATEGY.parquet; with --full it covers
+all 511,962 documents and writes STRATEGY-full.parquet.
 """
 
 import argparse
@@ -314,15 +315,16 @@ def chunk_all(docs: Iterable[ParsedDocument], strategy: Strategy) -> Iterator[li
             yield chunk_document(doc, strategy, tokenize, similarities)
 
 
-def build(name: str, out: Path) -> list[int]:
-    """Write every chunk of the subset and return their sizes in tokens."""
+def build(name: str, out: Path, full: bool = False) -> list[int]:
+    """Write every chunk of the subset (or of every document) and return their sizes in tokens."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    subset, sizes = load_subset(), []
+    subset, sizes = (None if full else load_subset()), []
     with tempfile.TemporaryDirectory(dir=out.parent) as folder:
         lines, part = Path(folder) / "chunks.jsonl", Path(folder) / "chunks.parquet"
         with lines.open("w") as file:
             chunked = chunk_all(iter_parsed(subset), STRATEGIES[name])
-            for chunks in tqdm(chunked, total=len(subset), unit="doc", mininterval=10):
+            total = len(subset) if subset is not None else None
+            for chunks in tqdm(chunked, total=total, unit="doc", mininterval=10):
                 for chunk in chunks:
                     file.write(json.dumps({"n": len(sizes), **chunk.model_dump()}) + "\n")
                     sizes.append(chunk.tokens)
@@ -343,6 +345,7 @@ def main() -> None:
     commands = cli.add_subparsers(dest="command", required=True)
     make = commands.add_parser("build", help="chunk the 50K subset")
     make.add_argument("strategy", choices=STRATEGIES)
+    make.add_argument("--full", action="store_true", help="every document, not only the subset")
     make.add_argument("--force", action="store_true")
     show = commands.add_parser("show", help="print the chunks of one document")
     show.add_argument("strategy", choices=STRATEGIES)
@@ -355,11 +358,11 @@ def main() -> None:
                 parent = f" in {chunk.parent_id}" if chunk.parent_id else ""
                 print(f"\n=== {chunk.chunk_id}{parent}, {chunk.tokens} tokens\n{chunk.text}")
         return
-    out = chunks_path(args.strategy)
+    out = chunks_path(f"{args.strategy}-full" if args.full else args.strategy)
     if out.exists() and not args.force:
         print(f"{out} exists, skipping")
         return
-    sizes = build(args.strategy, out)
+    sizes = build(args.strategy, out, args.full)
     q = statistics.quantiles(sizes, n=20)
     print(
         f"{args.strategy}: {len(sizes):,} chunks, {sum(sizes) / 1e6:.1f}M tokens, "
