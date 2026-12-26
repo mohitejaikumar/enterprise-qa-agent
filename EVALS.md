@@ -24,7 +24,9 @@ On the 188 test questions the last row (E15's stack) scores 0.955 recall@10 and 
 
 **Answers, test** (E30, final pipeline: A+D quotes, S2 + candidates): correctness 0.815, faithfulness 0.869, citation precision 0.943 (strict, quotes), citation recall 0.751 (E6 baseline: 0.580, 0.889, 0.961, 0.776).
 
-**Latency under load** (real APIs, laptop): E32, A3, 24 users, 2.56 questions/s, ttft P99 9.5 s, total P99 24.4 s. Our server alone, paid APIs faked: 16.3 questions/s at 160 users (E34).
+**Full corpus, test** (E37, all 511,962 documents, same stack): recall@10 Phase 0 BM25 0.714 → **0.835**, MRR 0.614 → **0.827**; answer correctness E6 0.580 → **0.665** (paired +0.085, +0.020 to +0.150), citation precision 0.924, faithfulness 0.861. The subset scores about 12 points higher on recall@10 and 15 on correctness.
+
+**Latency under load** (real APIs, laptop, 50K-subset index): E32, A3, 24 users, 2.56 questions/s, ttft P99 9.5 s, total P99 24.4 s. Our server alone, paid APIs faked: 16.3 questions/s at 160 users (E34).
 
 **Answers** (dev split, 300 questions, judged by gpt-6-luna)
 
@@ -38,7 +40,8 @@ What each component adds, with paired 95% bootstrap intervals (10,000 resamples)
 
 - **Retrieval, dev recall@10:** BM25 0.804 → fused +0.060 → rerank top 100 +0.070 → extras +0.000 → header in BM25 +0.005 → header in the reranker +0.002 = 0.941. Reranker off: −0.076. Test: BM25 0.834 → final 0.955 (+0.121, +0.075 to +0.170).
 - **Answers, dev correctness:** E5 0.587 → E17 0.810 (+0.223, +0.167 to +0.283) → quotes +0.000 → S2 candidates −0.010 (−0.027 to +0.007). Five reruns of E17 span 3.7 points, so smaller single-run gaps are noise.
-- **Corpus confound:** E5 searched the full corpus, E17 the subset. On the same dev questions, the subset alone lifts BM25 recall@10 from 0.664 to 0.812 (+0.147, +0.110 to +0.187). A projection (not a measurement) credits about two-thirds of the E5 → E17 correctness gain to the smaller corpus. No cached answer run isolates it.
+- **Corpus confound, now measured (E37):** with both runs on the full corpus, the stack adds +0.085 correctness on test (+0.020 to +0.150), close to the dev projection below (+0.075).
+- **Corpus confound, as projected before E37:** E5 searched the full corpus, E17 the subset. On the same dev questions, the subset alone lifts BM25 recall@10 from 0.664 to 0.812 (+0.147, +0.110 to +0.187). A projection (not a measurement) credits about two-thirds of the E5 → E17 correctness gain to the smaller corpus. No cached answer run isolates it.
 - **Latency:** A3 cut server-side ttft P99 by 3.4 s (−4.8 to −2.1) and P50 by 2.1 s, pooled over 1-12 users (E31 → E32).
 
 ## Runs
@@ -1309,3 +1312,65 @@ Basic is 0.929 (70) and semantic 0.860 (50).
   3. `qst_0264`, colleague `tommy---network-ops`: filtered HNSW kept 5 of the exact top 10 and 28% of the top 300 at ef 400. The odd id is a name matching limit ("Tommy - Network Ops").
   4. `qst_0271`, asker `amara-diallo`: recall@300 0.26 at ef 400, yet the gold document was still first in both fused lists.
   5. `qst_0439`, asker `john-nvidia`: the one pair where post-filtering lost a gold document from the fused top 100 (0.75 against 1.0).
+
+### E37. The chosen stack on the full corpus: all 511,962 documents (2026-12-27, `51e93f5` + report, `full_corpus`)
+
+- **Config:** the D20-D25 and D29 pipeline, unchanged, on every document instead of the 50K subset.
+  1. `chunking build blocks-400-extras --full`: 2,131,547 chunks, 654.6M tokens (bge count), median 345.
+  2. voyage-4-lite vectors: the subset's 209,155 vectors were reused (same chunk id and text); the other 1,922,392 chunks were embedded live, in float16 (4.37 GB).
+  3. OpenSearch: BM25 over header + title + text (2.6 GB on disk) and HNSW fp16, m=16, ef_construction 128, ef_search 400 (12.5 GB on disk, 4.47 GB graph in memory). k-NN memory limit raised to 70%, graph build on 6 threads.
+  4. `retrieve run --corpus full` on dev and test, one question at a time. Then, on test only: answers, S2 check, candidates route, quotes, `judge run` (all metrics, gpt-6-luna), as in E30.
+  - Dev was retrieved for the confound check only. Nothing was tuned on either split.
+- **Cost:**
+  - Voyage $9.66 (683.1M voyage-4-lite tokens in all, of which 200M were free; the ledger shows $9.86 because it treats only 190M as free). Rerank used about 24M free tokens.
+  - Anthropic $0.74 in the ledger. The scripts' own estimates were answers $0.24, S2 $0.25 and quotes $0.17, plus about $0.17 wasted: after one failed quote call, the rerun called all 192 answers again instead of only the failed one.
+  - OpenAI $0.40 in the ledger ($0.69 expected).
+  - Totals: Anthropic $19.09 of $25, OpenAI $12.15 of $15, Voyage $9.86 (ledger) of $10.50.
+- **Build time on the laptop:** embedding 131 min of calls (about 3.7M tokens a minute; one restart after a ledger bug, below), BM25 index 6 min, vectors 53 min to load and 14 min to merge.
+- **Ledger bug found by this run:** past the free tokens, every embedding call billed all earlier paid tokens again, so at 199.8M tokens the ledger showed $10.35 for $0 of real spend, and the cap stopped the run. It was fixed in `51e93f5` (`spend.paid_tokens`, with a test), and the 104 wrong records were corrected, with a backup of the original ledger kept.
+- **Takeaway:** on the same corpus, the stack beats Phase 0's BM25 by 12 points of recall@10 and 21 points of MRR on test, and lifts answer correctness by 8.5 points (+2.0 to +15.0). That measures what E17 could only project: the dev projection credited +0.075 (+0.021 to +0.130) to the search, and the measured gain is +0.085. The full corpus costs 12-13 points of recall@10 against the subset, almost all of it on reworded (semantic) and project questions, where documents on the same topic now outrank the gold one.
+
+**Retrieval** (questions with gold documents; documents in first-seen order of the ranked chunks, so document and chunk scores agree):
+
+| Run | Corpus | Recall@10 dev | Recall@10 test | MRR test | Facts in 5,000, test |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Phase 0 BM25, whole documents (E1) | full | 0.664 | 0.714 | 0.614 | – |
+| Chosen stack (E37) | full | **0.812** | **0.835** | **0.827** | 0.793 |
+| Chosen stack (E16/E30, `retrieve.py`) | 50K subset | 0.941 | 0.956 | 0.955 | 0.921 |
+
+- Full corpus, stack − BM25, paired: dev recall@10 +0.147 (+0.104 to +0.194) and MRR +0.214 (+0.169 to +0.262); test recall@10 +0.121 (+0.069 to +0.176) and MRR +0.213 (+0.158 to +0.275).
+- Full − subset, same stack, paired: dev recall@10 −0.129 (−0.167 to −0.095); test −0.121 (−0.168 to −0.079), MRR −0.128, facts in 5,000 −0.128.
+- Recall@10 by type, test, subset → full: semantic 0.920 → 0.620 (50), project_related 0.876 → 0.720 (16), basic 0.986 → 0.929 (70), intra_document_reasoning 1.000 → 0.938 (16), completeness 0.902 → 0.866 (8); constrained, conflicting_info and miscellaneous unchanged.
+
+**Retrieval latency** (ms, one question at a time, laptop; question embedding not included):
+
+| Step, test | Subset P50 / P95 / P99 | Full P50 / P95 / P99 |
+| --- | --- | --- |
+| BM25 | 46 / 98 / 213 | 208 / 327 / 472 |
+| k-NN | 17 / 81 / 489 | 493 / 1,028 / 1,441 |
+| Rerank | 823 / 2,271 / 2,474 | 716 / 2,220 / 2,381 |
+| Total | 1,416 / 2,978 / 3,744 | 1,906 / 3,565 / 4,095 |
+
+The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Docker VM at 11.7 GB.
+
+**Answers, test** (200 questions, all metrics, gpt-6-luna):
+
+| Run | Corpus | Correctness | Completeness | Faithfulness | Citation precision | Citation recall | Claims with a citation | Quotes word for word |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E6, BM25 top 5 documents | full | 0.580 | – | 0.889 | 0.961 | 0.776 | – | – |
+| **E37, chosen pipeline** | full | **0.665** (0.600 to 0.730) | 0.686 | 0.861 | 0.924 | 0.712 | 80.7% (1,299 / 1,610) | 93.3% (1,606 / 1,721) |
+| E30, chosen pipeline | 50K subset | 0.815 | – | 0.869 | 0.943 | 0.751 | 84.0% (1,188 / 1,414) | 96.4% (1,481 / 1,537) |
+
+- Paired correctness, same 200 questions: E37 − E6 **+0.085 (+0.020 to +0.150)**; E30 − E37 +0.150 (+0.090 to +0.215), the subset's advantage.
+- Outcomes: full 110, partial 69, declined 13, `ANSWER_NOT_IN_CONTEXT` 8 (E6: 113, 41, 20, 26; E30: 133, 53, 4, 10). Wrong answers to the 8 unanswerable questions: 0.
+- Correctness by type: basic 0.829 (70), semantic 0.420 (50), project_related 0.312 (16), intra_document_reasoning 0.625 (16), constrained 0.750 (12).
+- 2 of 192 judge calls returned verdicts for unknown claim ids and were left out of the citation metrics.
+- Answer latency, one at a time: P50 3.1 s, P95 7.2 s (answer call only).
+- "Quotes word for word" uses `docs/ablations.md`'s count (cited sentence-chunk pairs); its E30 figure is 96.4% on this count.
+
+**Failure examples** (gold document rank, subset → full; right on the subset, wrong on the full corpus):
+- `qst_0058` (basic, "In the email thread about renewing the feature flag vendor for Redwood, what peak burst capacity…"): 1 → outside the top 300. Another company's Gmail thread about a vendor renewal ranks first.
+- `qst_0187` (semantic, a model experiment with rising harmful-output warnings): 1 → outside the top 300. A Google Drive draft on canary fallback and telemetry ranks first.
+- `qst_0196` (semantic, "quick A100 microbenchmark notes comparing 4-bit weight compression to half precision on a 7B model"): 1 → outside the top 300. Other quantization notes from the same tool outrank it.
+- `qst_0188` (semantic, a recruiting email about an offer sent for signature): 1 → 22. A Slack People Ops thread on the same topic ranks first.
+- `qst_0068` (basic, the default wait time of the tool-call batching invoker): 1 → 17. A Drive draft on batching and the scheduler ranks first.

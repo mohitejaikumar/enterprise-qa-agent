@@ -4,7 +4,7 @@ Ask a question about a company's internal knowledge and get an answer whose sent
 
 The company is simulated: [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) has 511,962 documents from nine tools (Slack, Gmail, Jira, Confluence and others) and 500 questions with reference answers.
 
-**Status:** complete. The evaluation harness, ingestion, the retrieval stack (hybrid search, metadata, a reranker), answers with enforced citations, a streaming web app and load tests are built and measured on a 50K-document subset, on one laptop. It is intentionally not deployed: the aim was to build it correctly and learn from measuring it (D32).
+**Status:** complete. The evaluation harness, ingestion, the retrieval stack (hybrid search, metadata, a reranker), answers with enforced citations, a streaming web app and load tests are built and measured on a 50K-document subset, on one laptop. The chosen stack was then re-run on all 511,962 documents (E37, below); the app still serves the subset. It is intentionally not deployed: the aim was to build it correctly and learn from measuring it (D32).
 
 ## How it works today
 
@@ -78,7 +78,7 @@ flowchart LR
 | Fused (Phase 1) | 0.864 | 0.888 | 0.805 | 0.846 | 44 / 55 ms |
 | **Fused, then rerank-3-lite on the top 100, with extra fields and a metadata header** (D23-D25) | **0.941** | **0.955** | **0.954** | **0.917** | **689 ms / 2.2 s** |
 
-On test, the final stack beats BM25 by 12 points of recall@10 (+7.5 to +17.0) and 22 points of MRR. The reranker gives most of it, chiefly on reworded questions (semantic recall@10 0.70 to 0.92), and takes 95% of the search time. Latency excludes the ~350 ms question embedding; the test answer-word column of the last row counts the extra fields in the reference text (E16). Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). Choices and what lost: `DECISIONS.md` D19-D26, `EVALS.md` E7-E16. These are subset numbers. The full 512K-document corpus was not re-run, so the app also searches the subset, and results on the full corpus would be lower (D26).
+On test, the final stack beats BM25 by 12 points of recall@10 (+7.5 to +17.0) and 22 points of MRR. The reranker gives most of it, chiefly on reworded questions (semantic recall@10 0.70 to 0.92), and takes 95% of the search time. Latency excludes the ~350 ms question embedding; the test answer-word column of the last row counts the extra fields in the reference text (E16). Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). Choices and what lost: `DECISIONS.md` D19-D26, `EVALS.md` E7-E16. These are subset numbers. On the full 512K-document corpus the same stack scores 0.835 recall@10 on test, against BM25's 0.714 there (E37, below).
 
 ### Phase 3: answers with enforced citations
 
@@ -118,6 +118,20 @@ flowchart LR
 **Hard case: the right document is missing.** We hid the gold documents of all 282 answerable dev questions. The plain answer then gave a confident wrong answer about a look-alike customer or incident 9-14% of the time. Two checks (a verifier after the answer, and a sufficiency judge before it) cut that by only 15% and doubled false refusals. Routing on the pre-answer check's "several things fit" verdict, so the answer lists the candidates instead of picking one, halved it to 4.6-7.8%. False refusals stayed the same and correctness moved −1 point (E26-E28, D29). On normal test questions, where look-alikes are rare, the route had no measurable effect either way (E30).
 
 Prompt-only citations were already 97.7% precise on dev. A second call that finds the exact quote after the answer keeps the answer text unchanged and gives the app snippets for 90% of cited sentences (D27). Faithfulness fell 4 points on test, on questions the route did not touch too. Choices and what lost: `DECISIONS.md` D27-D29, `EVALS.md` E17-E30.
+
+### The full corpus: all 511,962 documents
+
+The chosen stack, unchanged, on every document: 2,131,547 chunks, a 4.5 GB HNSW graph, about 590M tokens embedded for $9.66 (E37). Both rows of each pair search the same corpus, so the gain is the search stack alone. Test split; the subset rows are for scale.
+
+| Test | Corpus | Recall@10 | MRR | Correctness | Citation precision | Retrieval P99 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Phase 0: BM25 top 5 documents (E1, E6) | full | 0.714 | 0.614 | 0.580 | 0.961 | – |
+| **Chosen stack and answer pipeline (E37)** | full | **0.835** | **0.827** | **0.665** | 0.924 | 4.1 s |
+| Same, 50K subset (E16, E30) | subset | 0.956 | 0.955 | 0.815 | 0.943 | 3.7 s |
+
+- **The stack's own gain, measured:** recall@10 +0.121 (+0.069 to +0.176) and correctness +0.085 (+0.020 to +0.150), paired on the same questions. On the subset, part of the correctness gain had come from fewer distractors; the projection made before this run (+0.075 from the search) was close.
+- **What the full corpus costs:** 12 points of recall@10 and 15 of correctness against the subset. The loss is on reworded (semantic recall@10 0.92 → 0.62) and project questions, where another document on the same topic now ranks first. Retrieval P99 grows by 0.35 s, mostly in the vector search.
+- Run it: `python -m enterprise_qa.full_corpus embed`, `index-keyword`, `index-vectors`, then `retrieve run --split test --corpus full` and `full_corpus report --split test`.
 
 ### Phase 4: the app and latency under load
 

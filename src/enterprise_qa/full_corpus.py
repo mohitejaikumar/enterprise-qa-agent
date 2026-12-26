@@ -174,6 +174,40 @@ def index_vectors() -> None:
 REPORT_METRICS = ("recall@10", "mrr", "facts in 5000")
 
 
+def phase0_baseline(split: str, full_runs: dict) -> dict:
+    """Phase 0's BM25 over whole documents (E1, full corpus) against the chosen stack on the
+    full corpus: the same corpus, so the gain is the search alone. Documents in first-seen order."""
+    import json
+
+    from enterprise_qa.retrieval_metrics import bootstrap_means
+    from enterprise_qa.retrieval_metrics import score as score_docs
+    from enterprise_qa.stack_eval import split_questions
+
+    path = load_config().paths.cache / "retrieval" / "bm25-full.jsonl"
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    bm25 = {r["question_id"]: r["doc_ids"] for r in rows}
+    questions = [q for q in split_questions(split) if q.gold_doc_ids]
+    stack = {q: list(dict.fromkeys(c.split("#")[0] for c in r.chunk_ids))
+             for q, r in full_runs.items()}  # fmt: skip
+    metrics = ("recall@10", "mrr")
+    scored = {name: {q.question_id: score_docs(run[q.question_id], q.gold_doc_ids, (5, 10))
+                     for q in questions}
+              for name, run in (("bm25", bm25), ("stack", stack))}  # fmt: skip
+    gaps = [
+        {m: scored["stack"][q][m] - scored["bm25"][q][m] for m in metrics} for q in scored["bm25"]
+    ]
+    delta = bootstrap_means(gaps, 2_000, 0)
+    means = {
+        n: {m: float(np.mean([s[q][m] for q in s])) for m in metrics} for n, s in scored.items()
+    }
+    print("\nFull corpus, Phase 0 BM25 (E1) → chosen stack, document level:")
+    for m in metrics:
+        d = delta[m]
+        print(f"- {m}: {means['bm25'][m]:.3f} → {means['stack'][m]:.3f} "
+              f"({d.mean:+.3f}, {d.low:+.3f} to {d.high:+.3f})")  # fmt: skip
+    return {"means": means, "delta": {m: delta[m].model_dump() for m in metrics}}
+
+
 def retrieval_report(split: str) -> dict:
     """The served stack (`retrieve run`) on the subset and on the full corpus, same questions."""
     import json
@@ -222,7 +256,8 @@ def retrieval_report(split: str) -> dict:
     print("\nRecall@10 by question type (subset → full, n):")
     for t, v in sorted(by_type.items()):
         print(f"- {t}: {np.mean(v['subset']):.3f} → {np.mean(v['full']):.3f} ({len(v['full'])})")
-    result = {"split": split, "n": len(ids), "means": means,
+    baseline = phase0_baseline(split, full_runs)
+    result = {"split": split, "n": len(ids), "means": means, "phase0_bm25": baseline,
               "delta": {m: delta[m].model_dump() for m in REPORT_METRICS}, "latency_ms": latency,
               "by_type": {t: {c: float(np.mean(x)) for c, x in v.items()}
                           for t, v in by_type.items()}}  # fmt: skip
