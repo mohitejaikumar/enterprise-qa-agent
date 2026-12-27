@@ -1459,3 +1459,26 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - Hurt, `qst_0442` (completeness, a whole change process across 8 documents): one gold document 29 → 56; more candidates means more same-topic documents competing for ten places.
 - Hurt, `qst_0438` (completeness): one of 9 gold documents 9 → 22.
 - Still missed: 10 semantic questions have no gold document in the top 300 even with rewriting, for example `qst_0178` ("low bit math", "the safest numeric mode"), where the document says "precision annealing" and "kernel stability thresholds".
+
+### E41. Answers from rewriting + rerank 300 (2026-12-27, `5dc65b6`, dev only)
+
+- **Question:** E40's best retrieval puts more of the answer in the context (facts in 5,000 +0.068). Does correctness follow?
+- **Config:** the plain answer (E17 prompt, markers, Claude Haiku 5.5, effort low, 5,000 tokens), as in E39's plain run, on E40's rewriting + rerank top 300 rankings. The 282 dev questions with gold documents (the run reranked only those), paired with E39's plain answers on the same questions. No S2, candidates or quotes. gpt-6-luna, correctness and completeness.
+- **Cost:** answers $0.34 (one `max_tokens` failure, retried); judging about $0.20. Anthropic $20.26 of $25, OpenAI $12.78 of $15.
+- **Takeaway:** correctness follows retrieval. +6.4 points (+1.8 to +11.0) on the same questions, with semantic questions 0.413 → 0.627. The 18 questions without gold documents were not run, so "I don't know" on unanswerable questions is not measured with this retrieval.
+
+| Dev, full corpus, 282 questions with gold documents | Correctness | Completeness | Every gold document in the context |
+| --- | ---: | ---: | ---: |
+| Served retrieval (E39 plain) | 0.652 | 0.625 | 218 |
+| Rewriting + rerank 300 | **0.716** | **0.691** | 236 |
+| Paired | **+0.064 (+0.018 to +0.110)** | +0.066 (+0.032 to +0.101) | |
+
+- 33 answers turned right and 15 wrong. Five reruns of E17 spanned 3.7 points, and the interval excludes zero.
+- By type: semantic 0.413 → 0.627 (75), intra_document_reasoning 0.583 → 0.792 (24), constrained 0.833 → 0.722 (18), conflicting_info 0.833 → 0.750 (12), basic 0.886, project_related 0.292 and completeness 0.250 unchanged.
+
+**Examples:**
+- Turned right, `qst_0038` (basic): the served context led to the ChatPlay demo instead of the NimbusApps one.
+- Turned right, `qst_0087` (basic): the served answer called the default unclear and listed conflicting horizons; now it gives the 5-minute default.
+- Turned right, `qst_0051` (basic): the served answer left out three of the logged fields.
+- Turned wrong, `qst_0053` (basic): right allowlist and caps, then conflicting alternative limits from the extra same-topic documents.
+- Turned wrong, `qst_0061` (basic): right approach, then a conflicting claim about the default.
