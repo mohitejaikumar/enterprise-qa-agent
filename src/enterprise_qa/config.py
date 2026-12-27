@@ -113,7 +113,12 @@ class Tracing(BaseModel):
     host: str = "https://cloud.langfuse.com"  # EU; LANGFUSE_HOST in .env overrides it
     service_name: str = "enterprise-qa"
     sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)  # of new traces, by trace id
-    content: Literal["none", "qa"] = "qa"  # qa: the question and the final answer text
+    # qa: the question and the final answer text; all: also prompts (with the context chunks),
+    # S2's note, both drafts and the quotes
+    content: Literal["none", "qa", "all"] = "qa"
+    # "all" for a request that names a user too; off, those stay at "qa", since a trace store
+    # has no per-document access rules and a prompt holds that user's permitted chunks
+    all_with_user: bool = False
 
 
 class Judging(BaseModel):

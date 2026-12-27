@@ -18,11 +18,11 @@ Attribute names follow the OpenTelemetry semantic conventions where one fits: `g
 Claude and Voyage calls, `db.*` for OpenSearch. `langfuse.*` attributes type the observations
 (Claude calls are generations) and name the trace. Ours are under `qa.*`.
 
-What goes to Langfuse, with `content = "qa"`: the question (input of `qa.ask`), the final answer
-text (its output) and the rewrite's two or three search queries. Never: context chunks, quote
-text, prompts, the unchosen draft's text, user names or keys. A permission scope records how
-many principals and documents a user has, not who they are. `content = "none"` sends metadata
-only.
+What goes to Langfuse: `content = "none"` sends metadata only (counts, chunk ids, tokens, cost);
+"qa" adds the question, the final answer and the rewrite's queries; "all" adds the context
+blocks, every Claude prompt, S2's note, both drafts and the quotes, for a request that names a
+user only with `all_with_user` (docs/observability.md, D37). Never, at any level: user names,
+principals, groups or keys; a permission scope records counts, not who.
 
 The trace id goes into the request log row and the SSE `done` event (`Done.trace_id`), so a slow
 row in data/logs/app-requests.jsonl can be found in Langfuse by its trace id.
@@ -145,7 +145,33 @@ def shutdown() -> None:
 
 def content() -> bool:
     """Whether the question, the final answer and the rewritten queries go to Langfuse."""
-    return enabled() and load_config().tracing.content == "qa"
+    return enabled() and load_config().tracing.content in ("qa", "all")
+
+
+def full_text(user_given: bool = False) -> bool:
+    """Whether prompts, drafts, S2's note and quotes go too (`content = "all"`); for a request
+    that names a user only with `all_with_user`, since a prompt holds that user's chunks."""
+    settings = load_config().tracing
+    return enabled() and settings.content == "all" and (not user_given or settings.all_with_user)
+
+
+def messages(request: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A Claude request as the chat messages Langfuse renders: the system prompt first."""
+    system = request.get("system")
+    if isinstance(system, list):  # blocks, e.g. with cache_control
+        system = "".join(b.get("text", "") for b in system)
+    head = [{"role": "system", "content": system}] if system else []
+    return head + [dict(m) for m in request.get("messages", [])]
+
+
+def set_text(target: Span, input: Any = None, output: Any = None) -> None:
+    """Full-text input and output, for `full_text()` callers; replaces a summary already set."""
+    if not target.is_recording():
+        return
+    if input is not None:
+        target.set_attribute("langfuse.observation.input", json.dumps(input, ensure_ascii=False))
+    if output is not None:
+        target.set_attribute("langfuse.observation.output", json.dumps(output, ensure_ascii=False))
 
 
 def as_json(value: Any) -> str | None:
@@ -163,11 +189,24 @@ def set_io(target: Span, input: Any = None, output: Any = None) -> None:
     })  # fmt: skip
 
 
-def set_summary(target: Span, output: Mapping[str, Any]) -> None:
-    """A metadata-only output (counts, ids, tokens; never text), at every content level, so a
-    retrieval step in Langfuse shows what it returned instead of "undefined"."""
-    if target.is_recording():
+def set_summary(
+    target: Span, output: Mapping[str, Any] | None = None, input: Mapping[str, Any] | None = None
+) -> None:
+    """Metadata-only input and output (counts, ids, styles, verdicts, tokens; never document,
+    prompt or draft text), at every content level, so each step in Langfuse shows what it took
+    and returned instead of "undefined". With content "qa", `question` may be added to `input`
+    by the caller through `with_question`."""
+    if not target.is_recording():
+        return
+    if input is not None:
+        target.set_attribute("langfuse.observation.input", json.dumps(dict(input)))
+    if output is not None:
         target.set_attribute("langfuse.observation.output", json.dumps(dict(output)))
+
+
+def with_question(summary: Mapping[str, Any], question: str) -> dict[str, Any]:
+    """`summary` plus the question when content is "qa"; the question alone is level 2's text."""
+    return {**summary, "question": question} if content() else dict(summary)
 
 
 def _clean(attrs: Mapping[str, Any]) -> dict[str, Any]:

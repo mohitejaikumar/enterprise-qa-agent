@@ -1,10 +1,10 @@
 # Observability: one trace per question, in Langfuse
 
-**Status:** built and tested with an in-memory exporter and a mocked OTLP exporter (`tests/test_tracing.py`, 20 tests). It is off by default. It has not sent anything to Langfuse yet: the owner first creates a Langfuse Cloud project and adds its keys (section 2).
+**Status:** on (owner, 2026-12-27), exporting to the owner's Langfuse Cloud project in the US region. Tested with an in-memory exporter and a mocked OTLP exporter (`tests/test_tracing.py`, 23 tests; the suite forces tracing off with `QA_TRACE=0`), and end to end against Langfuse with fake APIs: 14 observations per trace, 0 export failures, `qa.ask` the root.
 
 **In short:**
 - **One trace per question.** Each question is one OpenTelemetry trace, exported over OTLP to **Langfuse Cloud**. The trace has an observation per stage: search, context, S2, both answer drafts and quotes. Langfuse shows every Claude call as a **generation**, with its model, tokens and cost.
-- **What goes to Langfuse** (`content = "qa"`, the owner's choice): the question, the final answer text and the rewrite's 2-3 search queries. **Never:** context chunks, quote text, prompts, the unchosen draft, user names or keys (section 4).
+- **What goes to Langfuse** (`content = "all"`, `all_with_user = true`, the owner's choice, D37): the question and final answer, the rewrite's queries, the context blocks with their text, every Claude prompt, S2's verdict and note, both drafts (the cancelled one up to where it stopped) and the quotes, also for requests that name a user. Every other step gets a metadata summary (counts, chunk ids, tokens), so no observation shows "undefined". **Never:** user names, principals, groups or keys (section 4).
 - **Nothing changes when tracing is off.** The default is `[tracing] enabled = false`. No tracer provider and no exporter are set up, and a span costs about 0.5 µs. Evals and CLI runs use the sync `Retriever`, which has no spans. With `QA_FAKE_APIS` set (load tests), tracing stays off unless `QA_TRACE=1`.
 - **The trace id is in two places:** the `done` event and each row of `data/logs/app-requests.jsonl`. So a slow request in the log can be found in Langfuse. The JSONL log is otherwise unchanged, and the latency tables (E31-E35) are still computed from it.
 
@@ -97,14 +97,16 @@ Stopping the server flushes the remaining spans. Then, in Langfuse:
 
 ## 4. What goes out, and what never does
 
-| Sent to Langfuse | Never sent |
+| Level | Sent to Langfuse |
 | --- | --- |
-| Question text (input of `qa.ask`), with `content = "qa"` | Context chunks, titles and metadata headers |
-| Final answer text, without citation markers (output of `qa.ask`), with `content = "qa"` | Prompts (they contain the chunks), quote text |
-| The rewrite's 2-3 search queries (output of `qa.rewrite`), with `content = "qa"` | The draft S2 did not choose |
-| Models, tokens, cost, timings, S2 verdict, counts | User names, principals or groups (only counts), API keys, headers |
+| `none` | Metadata only: models, tokens, cost, timings, S2 verdict, counts and chunk ids |
+| `qa` | Also the question (input of `qa.ask` and the retrieval steps), the final answer (output of `qa.ask`) and the rewrite's queries |
+| `all` (**on**) | Also the context blocks with text (output of `qa.context`), each Claude call's prompt as chat messages (system, user), S2's verdict and note, each draft's text (the cancelled one: `text_so_far`), each quote call's reply and the quotes |
+| `all_with_user = true` (**on**) | `all` also for a request that names a user; with false, those stay at `qa` |
 
-`content = "none"` sends metadata only. With content on, the Langfuse project needs the same access control as the corpus, and its data retention (30 days on Hobby) applies. The data here is synthetic (EnterpriseRAG-Bench, MIT). For a real company, content off or a self-hosted Langfuse would be the default.
+Never sent at any level: user names, principals or groups (a scope records counts only), API keys, headers.
+
+**The trade-off (D37).** A prompt holds the permitted chunks of whoever asked. Langfuse has no per-document access rules, so anyone with access to the project reads every user's chunks there, for 30 days on Hobby. The data here is synthetic (EnterpriseRAG-Bench, MIT), and debugging a wrong answer needs exactly what the model read, so the owner chose full text, user requests included. For a real company the default would be `qa` with `all_with_user = false`, or a self-hosted Langfuse with the corpus's access rules.
 
 ## 5. What was verified, and where (2026-12-27)
 
@@ -127,4 +129,4 @@ Stopping the server flushes the remaining spans. Then, in Langfuse:
 
 1. **"P99 time to first token doubled overnight. How do you find out why?"** Take the slowest rows of the request log and open their traces. Find the longest bar before the first token, and check whether it is the same stage each time. Under A3 that is the S2 or answer generation. A long generation with normal token counts points at the API, and a long `rerank` with 300 documents at the reranker's depth (D34). Then confirm on the aggregate: the log's `ms` per stage over all rows, not only the traced ones.
 2. **"Your trace store bills per span. How do you keep the useful traces?"** Head sampling by trace id (`sample_ratio`, parent-based) keeps whole traces and cuts volume evenly, but it keeps as few slow traces as fast ones. Tail sampling in an OpenTelemetry Collector keeps every trace over a threshold or with an error. Fewer spans per trace help too: SSE events are not spans here.
-3. **"Traces can leak what they are meant to debug. What did you send out?"** The question and the final answer only, on the root, as metadata of a synthetic corpus. Never the chunks or prompts, because the trace store has wider access than the documents. Never who asked, because a permission scope maps who can see what; only counts are kept. With real company data, content would be off, or Langfuse self-hosted with the corpus's access rules.
+3. **"Traces can leak what they are meant to debug. What did you send out?"** Everything the model read and wrote: prompts with their chunks, drafts, S2's note, quotes. That is a choice for a synthetic corpus, made so a wrong answer can be debugged from its trace. The trace store has wider access than the documents, so with real company data the level would be `qa` (question and answer only) and never full text for permissioned requests, or Langfuse self-hosted with the corpus's access rules. Who asked is never sent at any level; a permission scope keeps only counts.

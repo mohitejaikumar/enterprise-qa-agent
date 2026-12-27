@@ -437,6 +437,14 @@ Gates A-G are open until eval numbers exist.
 ## Facts checked
 - The paper's BM25 and vector baselines index title + content fields only, not metadata (`index_document_bm25.py`, `index_document_vectors.py`). Its shell agent searched the original JSON files, so it could see metadata.
 
+## D37. What traces send to Langfuse: full text, user requests included (2026-12-27)
+
+- **Context:** with only the question and answer (`content = "qa"`), Langfuse showed "undefined" input and output on most observations, and a wrong answer could not be debugged from its trace: the blocks, prompts and drafts were missing.
+- **Options:** `none` (metadata only); `qa` (question, answer, rewrites); `all` without user requests (full text, but permissioned requests stay at `qa`); `all` everywhere.
+- **Evidence:** a trace at `qa` showed 9 of 14 observations without input or output. A prompt holds the asker's permitted chunks, and Langfuse has no per-document access rules, so full text on a user request lets every project member read that user's chunks.
+- **Choice (owner):** `all` everywhere: `content = "all"`, `all_with_user = true`. Every other step gets a metadata summary (counts, chunk ids, tokens).
+- **Consequences:** traces carry about 20K tokens of text each (three 5,000-token prompts plus quote calls); units are counted per observation, so the free plan's 50k a month is unchanged. The corpus is synthetic (MIT), which is why this is acceptable here. For a real company: `qa` with `all_with_user = false`, or a self-hosted Langfuse with the corpus's access rules. Who asked is never sent.
+
 ## Minor
 - `data/` is gitignored; profiling scripts live in `scripts/`.
 - Four raw document ids are each shared by two different documents. We merge each pair, because `qst_0413` needs both tickets behind one id.

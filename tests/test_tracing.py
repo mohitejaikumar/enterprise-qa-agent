@@ -21,9 +21,18 @@ QUOTES = [{"sentence": 1, "block": 1, "quote": "rolled back v2.3"}]
 PIECES = ["We rolled ", "back v2.3 [1]."]
 
 
+def level(monkeypatch, content: str = "qa", all_with_user: bool = False) -> None:
+    """Pin what tracing sends, whatever config.toml says."""
+    settings = SimpleNamespace(
+        tracing=Tracing(enabled=True, content=content, all_with_user=all_with_user)
+    )
+    monkeypatch.setattr(tracing, "load_config", lambda: settings)
+
+
 @pytest.fixture
-def spans():
-    """Tracing on, into memory; off again after the test."""
+def spans(monkeypatch):
+    """Tracing on, into memory, at content "qa"; off again after the test."""
+    level(monkeypatch)
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -127,18 +136,58 @@ def test_content_qa_sends_the_question_and_the_final_answer_and_no_chunk(tmp_pat
     assert json.loads(root["langfuse.observation.output"]) == "We rolled back v2.3."
     assert root["langfuse.trace.name"] == "qa" and root["langfuse.trace.tags"] == ("t",)
     others = [s for s in spans.get_finished_spans() if s.name != "qa.ask"]
-    for s in others:  # no prompt, context or draft text below the root
-        if "langfuse.observation.input" in s.attributes:  # retrieval steps: the question only
-            assert json.loads(s.attributes["langfuse.observation.input"]) == (
-                "How was the outage fixed?"
-            )
-        if "langfuse.observation.output" in s.attributes:  # counts and chunk ids, no text
-            out = json.loads(s.attributes["langfuse.observation.output"])
-            assert isinstance(out, dict) and set(out) <= {"chunks", "documents", "rows",
-                                                          "tokens", "top"}  # fmt: skip
+    question = "How was the outage fixed?"
+    summary_keys = {"blocks", "budget_tokens", "call", "cancelled", "candidates", "chunk_ids",
+                    "chunks", "dimensions", "documents", "lists", "method", "acl_checked",
+                    "output_tokens", "queries", "question", "quotes", "quotes_found", "reason",
+                    "rows", "search", "sentences", "size", "filtered", "stop_reason", "style",
+                    "tokens", "top",
+                    "verdict"}  # fmt: skip
+    for s in others:  # below the root: the question, rewrites, counts and ids; no other text
+        for key in ("langfuse.observation.input", "langfuse.observation.output"):
+            if key not in s.attributes:
+                continue
+            value = json.loads(s.attributes[key])
+            if isinstance(value, dict):
+                assert set(value) <= summary_keys, (s.name, set(value) - summary_keys)
+                assert value.get("question", question) == question
+            elif isinstance(value, list):  # the rewrite's queries
+                assert s.name == "qa.rewrite"
+            else:
+                assert value == question or s.name.startswith("embeddings"), s.name
     text = attribute_text(spans)
     for words in ("Invoices", "Login outage", "Billing", "Source:"):  # other chunks, titles
         assert words not in text
+
+
+def test_content_all_sends_prompts_drafts_the_s2_note_and_quotes(tmp_path, spans, monkeypatch):
+    level(monkeypatch, "all")
+    asked(pipeline(tmp_path, FakeClient("sufficient", PIECES, QUOTES)))
+    chats = by_name(spans, "chat claude-haiku-5-5")
+    s2 = next(s for s in chats if s.attributes["qa.call"] == "s2").attributes
+    prompt = json.loads(s2["langfuse.observation.input"])
+    assert prompt[0]["role"] == "system" and prompt[1]["role"] == "user"
+    assert "outage" in json.dumps(prompt)  # the question and the blocks
+    assert set(json.loads(s2["langfuse.observation.output"])) == {"verdict", "note"}
+    plain = next(s for s in chats if s.attributes.get("qa.answer.style") == "plain").attributes
+    assert json.loads(plain["langfuse.observation.output"]) == "".join(PIECES)  # the draft
+    context = json.loads(one(spans, "qa.context").attributes["langfuse.observation.output"])
+    assert context and {"chunk_id", "title", "text"} <= set(context[0])
+    quotes = one(spans, "qa.quotes").attributes
+    assert json.loads(quotes["langfuse.observation.output"])[0]["quote"] == "rolled back v2.3"
+
+
+def test_content_all_names_a_user_only_with_all_with_user(monkeypatch):
+    tracing.use_provider(object())  # on, without spans
+    try:
+        level(monkeypatch, "all")
+        assert tracing.full_text() and not tracing.full_text(user_given=True)
+        level(monkeypatch, "all", all_with_user=True)
+        assert tracing.full_text(user_given=True)
+        level(monkeypatch, "qa", all_with_user=True)
+        assert not tracing.full_text() and not tracing.full_text(user_given=True)
+    finally:
+        tracing.use_provider(None)
 
 
 def test_content_none_sends_no_text(tmp_path, spans, monkeypatch):
@@ -295,6 +344,10 @@ def test_a_users_scope_records_counts_not_names(spans):
     span = one(spans, "acl.scope")
     assert span.attributes["qa.acl.principals"] == 2
     assert span.attributes["qa.acl.documents"] == 1
+    assert json.loads(span.attributes["langfuse.observation.output"]) == {
+        "principals": 2,
+        "documents": 1,
+    }
     text = json.dumps([dict(s.attributes) for s in spans.get_finished_spans()], default=str)
     assert "ben-carter" not in text
     assert one(spans, "qa.fuse").attributes["qa.acl.checked"] is True

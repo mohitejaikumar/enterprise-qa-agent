@@ -240,8 +240,13 @@ class AsyncRetriever:
         attrs = {"gen_ai.operation.name": "embeddings", "gen_ai.provider.name": "voyage",
                  "gen_ai.request.model": self.embed_model,
                  "langfuse.observation.type": "embedding"}  # fmt: skip
-        with tracing.span(f"embeddings {self.embed_model}", tracing.CLIENT, **attrs):
-            return await self.embed(text)
+        with tracing.span(f"embeddings {self.embed_model}", tracing.CLIENT, **attrs) as s:
+            vector = await self.embed(text)
+            tracing.set_io(s, input=text)  # the question or a rewrite of it, with content "qa"
+            tracing.set_summary(
+                s, {"dimensions": len(vector) if hasattr(vector, "__len__") else None}
+            )
+            return vector
 
     async def _searched(self, text: str, scope: Scope | None) -> tuple[list[str], list[str]]:
         """BM25 and k-NN ids for one query, the two searches at once."""
@@ -262,7 +267,9 @@ class AsyncRetriever:
             response.raise_for_status()
             ids = [h["_id"] for h in response.json()["hits"]["hits"]]
             tracing.set_attrs(s, **{"db.response.returned_rows": len(ids)})
-            tracing.set_summary(s, {"rows": len(ids), "top": ids[:5]})
+            tracing.set_summary(s, {"rows": len(ids), "top": ids[:5]},
+                                {"search": attrs["qa.search"], "size": body.get("size"),
+                                 "filtered": "filter" in json.dumps(body)})  # fmt: skip
             return ids
 
     async def _rewritten(self, question: str):
@@ -273,7 +280,11 @@ class AsyncRetriever:
             queries, rewrite_ms, error = await self.rewriter(question)
             tracing.set_attrs(s, **{"qa.rewrite.queries": len(queries),
                                     "qa.rewrite.error": error or None})  # fmt: skip
-            tracing.set_io(s, output=queries)  # derived from the question, no chunk text
+            tracing.set_summary(s, None, tracing.with_question({"call": "rewrite"}, question))
+            if tracing.content():
+                tracing.set_io(s, output=queries)  # derived from the question, no chunk text
+            else:
+                tracing.set_summary(s, {"queries": len(queries)})
             return queries, rewrite_ms, error
 
     def _scoped(self, user: str | None) -> Scope | None:
@@ -283,6 +294,9 @@ class AsyncRetriever:
             scope = self.scope(user)
             tracing.set_attrs(s, **{"qa.acl.principals": len(scope.principals),
                                     "qa.acl.documents": len(scope.docs)})  # fmt: skip
+            # counts only, at every level: principals would say who can see what
+            counts = {"principals": len(scope.principals), "documents": len(scope.docs)}
+            tracing.set_summary(s, counts, {"user_given": True})
             return scope
 
     async def search(
@@ -313,8 +327,11 @@ class AsyncRetriever:
             lap("queries")
             lists = [*own, *(lst for pair in more for lst in pair)]
         with tracing.span("qa.fuse", **{"qa.fuse.lists": len(lists),
-                                         "qa.acl.checked": scope is not None}):  # fmt: skip
+                                         "qa.acl.checked": scope is not None}) as s:  # fmt: skip
             fused = checked(fuse(lists)[:DEPTH], scope, self.chunks)
+            tracing.set_summary(s, {"chunks": len(fused), "top": fused[:10]},
+                                {"lists": len(lists), "method": "rrf",
+                                 "acl_checked": scope is not None})  # fmt: skip
         texts = [with_header(self.chunks[i], self.heads) for i in fused[: self.depth]]
         # A retriever, not a generation: with a model name and no type, Langfuse infers a
         # generation and shows its usage, cost and input as "undefined".

@@ -211,7 +211,9 @@ class Pipeline:
         tracing.record_usage(tracing.current(), message, usd)
         return message, usd
 
-    async def _s2(self, question: str, context: Sequence[ContextChunk]) -> tuple[str, str, float]:
+    async def _s2(
+        self, question: str, context: Sequence[ContextChunk], full: bool = False
+    ) -> tuple[str, str, float]:
         """Verdict, note and cost. A failed check is "unchecked", which answers plainly."""
         request = s2_request(question, context, self.heads, self.settings.model,
                              self.settings.effort)  # fmt: skip
@@ -219,6 +221,12 @@ class Pipeline:
         with tracing.span(f"chat {model}", tracing.CLIENT, **tracing.chat_attrs(model, "s2")) as s:
             verdict, note, usd = await self._s2_call(request, s)
             tracing.set_attrs(s, **{"qa.s2.verdict": verdict})
+            # the note is the model's reading of the blocks, so it stays out; the verdict is ours
+            summary = {"call": "s2", "blocks": len(context),
+                       "chunk_ids": [c.chunk_id for c in context]}  # fmt: skip
+            tracing.set_summary(s, {"verdict": verdict}, tracing.with_question(summary, question))
+            if full:  # content "all": the whole prompt, and the note S2 wrote
+                tracing.set_text(s, tracing.messages(request), {"verdict": verdict, "note": note})
             return verdict, note, usd
 
     async def _s2_call(self, request: dict[str, Any], span) -> tuple[str, str, float]:
@@ -264,7 +272,7 @@ class Pipeline:
                 await asyncio.sleep(wait)
         raise AssertionError("unreachable")
 
-    async def _quotes(self, answer: Answer) -> tuple[list[Quote], float]:
+    async def _quotes(self, answer: Answer, full: bool = False) -> tuple[list[Quote], float]:
         model = self.settings.model
 
         async def one(group: tuple[int, int]):
@@ -279,6 +287,10 @@ class Pipeline:
                 reply = "".join(x.text for x in message.content if x.type == "text")
                 found = read_quotes(reply)
                 tracing.set_attrs(s, **{"qa.quotes.found": len(found)})
+                tracing.set_summary(s, {"quotes_found": len(found)},
+                                    {"call": "quotes", "sentences": b - a})  # fmt: skip
+                if full:
+                    tracing.set_text(s, tracing.messages(request), reply)
             return [q.model_copy(update={"sentence": q.sentence + a}) for q in found], usd
 
         found, usd = [], 0.0
@@ -316,6 +328,7 @@ class Pipeline:
             "langfuse.trace.name": "qa", "langfuse.trace.tags": [tag] if tag else None,
             "langfuse.observation.input": tracing.as_json(question)})  # fmt: skip
         done.trace_id = tracing.trace_id(root)
+        full = tracing.full_text(user_given=user is not None)  # content "all" (tracing.py)
 
         def since() -> float:
             return (time.perf_counter() - start) * 1000
@@ -341,6 +354,14 @@ class Pipeline:
                     context = [ContextChunk(chunk_id=c.chunk_id, doc_id=c.doc_id, title=c.title,
                                             text=c.text) for c in taken]  # fmt: skip
                     tracing.set_attrs(s, **{"qa.context.blocks": len(context)})
+                    tracing.set_summary(
+                        s, {"blocks": len(context), "chunk_ids": [c.chunk_id for c in context],
+                            "budget_tokens": self.settings.context_tokens},
+                        {"candidates": len(order)})  # fmt: skip
+                    if full:  # the blocks the model reads, with their text
+                        tracing.set_text(s, None, [
+                            {"chunk_id": c.chunk_id, "title": c.title, "text": c.text}
+                            for c in context])  # fmt: skip
                 done.ms["context"] = (time.perf_counter() - t) * 1000
             yield Sources(blocks=blocks(context, self.heads))
 
@@ -353,8 +374,8 @@ class Pipeline:
                     raise ValueError(f"prompt of up to {bound} tokens is too large")
             t = time.perf_counter()
             with tracing.use(root):  # the three tasks copy this context: children of qa.ask
-                check = asyncio.create_task(self._s2(question, context))
-                answers = [Speculative(self, request, name)
+                check = asyncio.create_task(self._s2(question, context, full))
+                answers = [Speculative(self, request, name, full)
                            for request, name in zip(requests, ("plain", "candidates"),
                                                     strict=True)]  # fmt: skip
             plain, candidates = answers
@@ -432,8 +453,13 @@ class Pipeline:
                         output_tokens=0, usd=0.0, latency_ms=0.0)  # fmt: skip
         try:
             with tracing.use(root), tracing.span("qa.quotes") as s:
-                quotes, usd = await self._quotes(answer)
+                quotes, usd = await self._quotes(answer, chosen.full)
                 tracing.set_attrs(s, **{"qa.quotes.count": len(quotes)})
+                tracing.set_summary(s, {"quotes": len(quotes)},
+                                    {"sentences": len(sentences)})  # fmt: skip
+                if chosen.full:
+                    tracing.set_text(s, [x.text for x in sentences],
+                                     [q.model_dump() for q in quotes])  # fmt: skip
         finally:
             done.ms["quotes"] = (time.perf_counter() - t) * 1000
         done.usd += usd
@@ -456,8 +482,11 @@ class Speculative:
     cost of a cancelled answer is a lower bound.
     """
 
-    def __init__(self, pipeline: Pipeline, request: dict[str, Any], name: str = "plain") -> None:
+    def __init__(
+        self, pipeline: Pipeline, request: dict[str, Any], name: str = "plain", full: bool = False
+    ) -> None:
         self.pipeline, self.request, self.name = pipeline, request, name
+        self.full = full  # content "all": the span carries the prompt and the draft text
         self.pieces: asyncio.Queue = asyncio.Queue()
         self.streams: list = []
         self.message = None
@@ -478,6 +507,16 @@ class Speculative:
                 continue
         return None
 
+    def _text(self) -> str:
+        """The draft's text so far, from the last stream's snapshot."""
+        for stream in reversed(self.streams):
+            try:
+                content = stream.current_message_snapshot.content
+            except AssertionError:
+                continue
+            return "".join(b.text for b in content if getattr(b, "type", "") == "text")
+        return ""
+
     async def _run(self) -> None:
         """One `chat` span per draft, a child of whatever was current when the task was made
         (qa.ask); the draft S2 did not choose ends with qa.cancelled = true, not an error."""
@@ -489,6 +528,11 @@ class Speculative:
             except asyncio.CancelledError:
                 tracing.set_attrs(s, **{"qa.cancelled": True, "qa.usd": self.usd,
                                         "gen_ai.usage.cost": self.usd})  # fmt: skip
+                tracing.set_summary(s, {"cancelled": True, "reason": "S2 chose the other draft"},
+                                    {"call": "answer", "style": self.name})  # fmt: skip
+                if self.full:  # what it wrote before it was stopped
+                    tracing.set_text(s, tracing.messages(self.request),
+                                     {"cancelled": True, "text_so_far": self._text()})  # fmt: skip
                 if (usage := self._used()) is not None:
                     tracing.set_attrs(
                         s,
@@ -500,6 +544,17 @@ class Speculative:
                 raise
             tracing.set_attrs(s, **{"qa.cancelled": False})
             tracing.record_usage(s, self.message_seen, self.usd)
+            message = self.message_seen
+            # the chosen draft's text is the final answer, which is on qa.ask; here, its shape
+            tracing.set_summary(s, {"cancelled": False,
+                                    "stop_reason": getattr(message, "stop_reason", None),
+                                    "output_tokens": getattr(getattr(message, "usage", None),
+                                                             "output_tokens", None)},
+                                {"call": "answer", "style": self.name})  # fmt: skip
+            if self.full:
+                text = "".join(b.text for b in getattr(message, "content", None) or []
+                               if b.type == "text")  # fmt: skip
+                tracing.set_text(s, tracing.messages(self.request), text)
             if self.failure is not None:
                 tracing.fail(s, self.failure)
 

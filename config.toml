@@ -65,7 +65,8 @@ exporter = "langfuse"
 host = "https://us.cloud.langfuse.com"   # the owner's project is in the US region; EU: https://cloud.langfuse.com (LANGFUSE_HOST overrides)
 service_name = "enterprise-qa"
 sample_ratio = 1.0     # share of new traces kept; the free plan is 50k units a month, a span is one
-content = "qa"         # "qa": the question and the final answer go to Langfuse; "none": metadata only
+content = "all"        # owner, 2026-12-27: prompts with the context chunks, S2's note, both drafts and the quotes too; "qa": question and answer only; "none": metadata only
+all_with_user = true   # owner: requests that name a user send text too (the trace store has no per-document access rules)
 
 [judging]
 candidates = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.4"]   # dev runs use gpt-6-luna (D17)
