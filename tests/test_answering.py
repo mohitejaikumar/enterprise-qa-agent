@@ -415,3 +415,12 @@ def test_with_metadata_puts_the_header_after_the_title() -> None:
         "Title: Renewal\nSource: Gmail | Date: 2026-09-04\n\nBurst 2x."
         in request["messages"][0]["content"]
     )
+
+
+def test_model_override_needs_a_price() -> None:
+    import pytest
+
+    from enterprise_qa.answering import main
+
+    with pytest.raises(SystemExit, match="no price for claude-nonexistent"):
+        main(["runs.jsonl", "--model", "claude-nonexistent", "--dry-run"])

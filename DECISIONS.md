@@ -403,6 +403,14 @@ Gates A-G are open until eval numbers exist.
   - Fake-API load tests (`fakes.py`) leave the rewrite out, because there are no recorded rewrite times to replay.
 - **Consequences:** a test run of the whole pipeline on the full corpus with this stack (E42), then README and RESUME on its numbers. A run with these settings writes to its own file (`-rewrite-rerank300`), so E37's runs stay.
 
+## D35. HyDE for the k-NN half: not adopted (2026-12-27)
+- **Question:** E43 left 13 single-document retrieval misses, mostly reworded semantic questions. Should k-NN search with a made-up answer passage (HyDE) instead of, or beside, the question, with BM25, the D34 rewrites and the reranker kept on the question (the owner's design)?
+- **Evidence (E44, dev, 282 questions):** gold-document share in the fused top 300 is 0.935 for D34 and 0.938 for the best variants (+0.004, −0.001 to +0.012; 3 questions up, 1 down); the fused sets share 89-90% of their chunks. The passage's own k-NN list is weaker than the question's (gold share in the top 10: 0.518 against 0.592), better only on semantic questions. The HyDE call adds P50 2.6 s, against 1.3 s for the rewrite call.
+- **Choice:** dropped, by the owner. Not reranked: the rule fixed before the run was to pay for a rerank only if a variant brought gold documents in. `hyde.py` and `full_retrieval_eval hyde` stay, to reproduce E44; the served stack never calls them.
+- **Why:** on a corpus of one fictional company, a made-up passage carries generic names and numbers and lands among same-topic documents, the distractors that already cost the most (E43).
+- **Learned on the way:** told only to "write a plausible detail", Haiku refused on 154 of 300 questions; saying that the passage is a search key nobody reads brought refusals to 0.
+- **Consequences:** the next correctness lever is on the generation side (E43: 39 of 80 wrong answers had the answer in the context); the owner chose to test a larger answer model (E45).
+
 ## Open
 - Permissions: built and measured (E36); the design is D33, proposed and pending the owner.
 

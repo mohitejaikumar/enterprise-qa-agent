@@ -10,7 +10,7 @@ baselines = "baselines"   # dev run and minimum scores that CI checks, committed
 ledger = "data/spend.jsonl"
 
 [spend.caps_usd]
-anthropic = 25.0
+anthropic = 31.0   # raised from 25 for the Sonnet 5.6 answer test (E45, estimate $6.7-8.7), owner raised the cap 2026-12-27
 openai = 15.0
 voyage = 13.0   # free tokens first (200M per model); full-corpus embedding approved by the owner, 2026-12-26 (exact $9.61); raised to 12 for E40 and to 13 for the D34 test run, approved 2026-12-27
 
@@ -61,6 +61,11 @@ rerank_depth = 300    # D34: rerank the whole fused top 300, not its top 100 (E4
 candidates = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.4"]   # dev runs use gpt-6-luna (D17)
 
 # Dollars per million tokens without batching, checked 2026-12-18. Batch costs half.
+[prices."claude-sonnet-5-6"]   # docs: models/sonnet-5-6/overview, checked 2026-12-27
+provider = "anthropic"
+input = 2.00
+output = 10.00
+
 [prices."claude-haiku-5-5"]   # prompts up to 100K tokens only
 provider = "anthropic"
 input = 0.10

@@ -695,6 +695,29 @@ def format_plan(
     )
 
 
+def count_input_tokens(
+    client: anthropic.Anthropic,
+    questions: Sequence[Question],
+    contexts: Mapping[str, list[ContextChunk]],
+    settings: Answering,
+    price: Price,
+    path: Path,
+    style: Style,
+) -> str:
+    """Exact prompt tokens of the calls still to make, from the token counting endpoint (free,
+    but rate limited), and their input cost. Output tokens are unknown until the calls run."""
+    done = read_jsonl(path, Answer)
+    total = 0
+    for q in questions:
+        if q.question_id in done:
+            continue
+        r = style.build(q.question, contexts[q.question_id], settings)
+        total += client.messages.count_tokens(
+            model=r["model"], system=r["system"], messages=r["messages"]
+        ).input_tokens
+    return f"exact input tokens: {total:,} (${price.usd(total, 0):.4f} at {settings.model})"
+
+
 def format_summary(questions: Sequence[Question], path: Path) -> str:
     """Totals over the stored results of the chosen questions, from this and earlier runs."""
     ids = {q.question_id for q in questions}
@@ -769,7 +792,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--effort", choices=("low", "medium", "high"), help="override the config effort"
     )
+    parser.add_argument("--model", help="override the config model (needs a [prices] entry)")
     parser.add_argument("--dry-run", action="store_true", help="show size and cost, call nothing")
+    parser.add_argument(
+        "--count-tokens", action="store_true",
+        help="with --dry-run: exact input tokens from Anthropic's token counting (free)",
+    )  # fmt: skip
     parser.add_argument(
         "--repeat", type=int, default=1, metavar="N",
         help="the Nth answer to the same prompts, in its own file (regression suite)",
@@ -796,6 +824,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     settings, price = config.answering, config.prices[config.answering.model]
     if args.effort:
         settings = settings.model_copy(update={"effort": args.effort})
+    if args.model:
+        if args.model not in config.prices:
+            raise SystemExit(f"no price for {args.model} in config.toml")
+        settings, price = (
+            settings.model_copy(update={"model": args.model}),
+            config.prices[args.model],
+        )
     questions = choose_questions(load_questions(), load_split()[args.split], args.limit, args.ids)
     name = args.retrieval.stem
     hidden = {h.question_id: h.hidden_doc_ids for h in load_hidden_evidence()}
@@ -841,6 +876,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if args.dry_run:
         print(format_plan(questions, contexts, settings, price, path, STYLES[args.style]))
+        if args.count_tokens:
+            print(count_input_tokens(connect(), questions, contexts, settings, price, path,
+                                     STYLES[args.style]))  # fmt: skip
         return
 
     client = connect()

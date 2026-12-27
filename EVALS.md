@@ -1580,3 +1580,28 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - Hurt, `qst_0134` (basic): `replace` drops the only gold document from the top 300.
 - Hurt, `qst_0006` (basic, v1): the question's k-NN had the gold document at rank 2; the refusal's vector put it at 51.
 - Helped, `qst_0461` (miscellaneous, v1): the passage ("Kitchen Fridge Cleanup - Proposal") ranks the gold document 1st where the question's k-NN missed it; everyday topics are where a made-up passage looks most like the real one.
+
+### E45. A larger answer model: Claude Sonnet 5.6 against Haiku 5.5 (2026-12-27, `438a2f8` + `answering --model`, `answer_compare`, dev only)
+
+- **Question:** E43 found 39 of 80 wrong answers with the answer in the context, about 20 of them hedging and about 10 taking another document's answer. Is that the model's reading, so that a larger model fixes it?
+- **Config:** E41 unchanged except the model: the plain answer (E17 prompt, markers), effort low, 5,000 tokens, on the D34 dev retrieval, 282 questions with gold documents. Claude Sonnet 5.6 (`claude-sonnet-5-6`, released 2026-12-21, $2 / $10 per million tokens, checked in the docs; it replaces Sonnet 5.5, which the gate named), adaptive thinking as for Haiku. Exact prompt tokens counted first with the free token counting endpoint (`answering --count-tokens`): 2,371,702. gpt-6-luna, correctness and completeness; paired with `answer_compare` against E41 (the tool reproduces E41's +0.064 against E39).
+- **Cost:** answers $6.46 (Haiku in E41: $0.34; 19 times as much, about $23 against $1.20 per 1,000 questions); judging $0.21. Anthropic cap raised by the owner, 25 → 31; totals Anthropic $27.62 of $31, OpenAI $13.39 of $15.
+- **Latency** (answer call, 4 in flight, ms, P50 / P95 / P99): Haiku 2,940 / 7,603 / 12,032; Sonnet 3,690 / 10,955 / 15,048.
+- **Takeaway:** correctness +1.8 points (−1.4 to +5.0), inside the 3.7-point run-to-run spread (E25); completeness +4.3 (+1.7 to +6.8). 13 answers turned right, 8 wrong. Sonnet still hedges: answers wrong with the answer's words in the context go only from 39 to 33 (22 → 19 with facts ≥ 0.9, 17 → 14 under). The hedging comes from the prompt and the near-match habits more than from the model's size, so a prompt rule is the cheaper next test, and not worth 19 times the price per question.
+
+| Dev, full corpus, D34 retrieval (282) | Correctness | Completeness | Answer cost | Answer P95 |
+| --- | ---: | ---: | ---: | ---: |
+| Haiku 5.5, effort low (E41) | 0.716 | 0.691 | $0.34 | 7.6 s |
+| Sonnet 5.6, effort low | 0.734 | **0.734** | $6.46 | 11.0 s |
+| Paired, Sonnet − Haiku | +0.018 (−0.014 to +0.050) | **+0.043 (+0.017 to +0.068)** | | |
+
+- Wrong answers by cause (E43's method), Haiku → Sonnet: abstained 9 → 7, several gold documents missing 19 → 20, one gold document missing 13 → 15, gold document in with facts < 0.9 17 → 14, facts in context 22 → 19. 75 wrong against 80.
+- By type, Haiku → Sonnet: conflicting_info 0.750 → 0.917 (12), completeness 0.250 → 0.333 (12), semantic 0.627 → 0.653 (75), constrained 0.722 → 0.778 (18), miscellaneous 0.917 → 1.000 (12); basic 0.886 unchanged (105); project_related 0.292 → 0.250 (24), intra_document_reasoning 0.792 → 0.750 (24).
+
+**Examples:**
+- Turned right, `qst_0245` (semantic): names Onyx Cloud Labs, where Haiku took Garnet Systems from a same-topic document.
+- Turned right, `qst_0064` (basic): the 7-, 30- and 90-day timelines without Haiku's note doubting the Medium one.
+- Turned right, `qst_0430` (conflicting_info): Hosted BYOK as a regional add-on, where Haiku concluded it was not supported.
+- Still wrong, `qst_0128` (basic): the right default window, then "precedence is unclear", as Haiku did.
+- Turned wrong, `qst_0152` (basic): finds the flapping Gi1/0/24 uplink but says the config push is not established as the cause.
+- Turned wrong, `qst_0333`: gives Friday, then also cites a Saturday due date.
