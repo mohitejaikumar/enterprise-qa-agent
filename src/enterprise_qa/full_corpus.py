@@ -6,6 +6,7 @@
     uv run python -m enterprise_qa.retrieve run --split dev --corpus full   # then --split test
     uv run python -m enterprise_qa.full_corpus report --split dev
     uv run python -m enterprise_qa.full_corpus losses --split test --judged SUBSET FULL
+    uv run python -m enterprise_qa.full_corpus wrong --split dev ANSWERS JUDGED   # E43, $0
 
 `embed` reuses the subset's vectors for every chunk whose id and text match (209,155) and
 embeds the rest with voyage-4-lite, saving every 10,000 chunks so an interrupted run resumes
@@ -253,6 +254,60 @@ def losses(split: str, judged: tuple[Path, Path] | None = None) -> None:
         print(f"- {label}: {len(ids)} (" + ", ".join(f"{k} {v}" for k, v in outcomes) + ")")
 
 
+WRONG_CAUSES = ("abstained", "gold docs missing, several needed", "gold doc missing",
+                "gold doc in, facts < 0.9", "facts in context")  # fmt: skip
+
+
+def wrong_cause(abstained: bool, all_gold_in: bool, n_gold: int, facts: float) -> str:
+    """Why one wrong answer is wrong, as far as the context shows (E43): it declined, a gold
+    document never reached it, its chunks held under 90% of the answer's words, or they held
+    the answer and the model still got it wrong."""
+    if abstained:
+        return WRONG_CAUSES[0]
+    if not all_gold_in:
+        return WRONG_CAUSES[1] if n_gold > 1 else WRONG_CAUSES[2]
+    return WRONG_CAUSES[3] if facts < 0.9 else WRONG_CAUSES[4]
+
+
+def wrong_answers(split: str, answers: Path, judged: Path) -> dict[str, list[str]]:
+    """Wrong answers of one run with gold documents, by cause and question type (E43)."""
+    import json
+    from collections import Counter
+
+    from enterprise_qa.chunk_eval import facts_found
+    from enterprise_qa.stack_eval import split_questions
+
+    marks = {r["question_id"]: r for r in map(json.loads, judged.read_text().splitlines())}
+    rows = {r["question_id"]: r for r in map(json.loads, answers.read_text().splitlines())}
+    questions = [q for q in split_questions(split) if q.question_id in marks]
+    wanted = {d for q in questions for d in q.gold_doc_ids}
+    gold = {c.doc_id: c.text for c in load_chunks("whole") if c.doc_id in wanted}
+    causes: dict[str, list[str]] = {c: [] for c in WRONG_CAUSES}
+    types: dict[str, Counter] = {}
+    for q in questions:
+        types.setdefault(q.question_type, Counter())["n"] += 1
+        if marks[q.question_id]["correct"]:
+            continue
+        context = rows[q.question_id]["context"]
+        seen = {c["doc_id"] for c in context}
+        text = "\n".join(c["text"] for c in context if c["doc_id"] in q.gold_doc_ids)
+        facts = facts_found(q.answer_facts, "\n".join(gold[d] for d in q.gold_doc_ids), text)
+        all_in = all(d in seen for d in q.gold_doc_ids)
+        abstained = bool(rows[q.question_id]["abstained"])
+        cause = wrong_cause(abstained, all_in, len(q.gold_doc_ids), facts)
+        causes[cause].append(q.question_id)
+        types[q.question_type][cause] += 1
+    wrong = sum(len(v) for v in causes.values())
+    print(f"\n### {split}: {wrong} wrong of {len(questions)} answers with gold documents\n")
+    print("| Cause | Answers | Points |\n| --- | ---: | ---: |")
+    for cause, ids in causes.items():
+        print(f"| {cause} | {len(ids)} | {100 * len(ids) / len(questions):.1f} |")
+    print("\n| Type | n | " + " | ".join(WRONG_CAUSES) + " |\n| --- |" + " ---: |" * 6)
+    for t, c in types.items():
+        print(f"| {t} | {c['n']} | " + " | ".join(str(c[x]) for x in WRONG_CAUSES) + " |")
+    return causes
+
+
 def retrieval_report(split: str) -> dict:
     """The served stack (`retrieve run`) on the subset and on the full corpus, same questions."""
     import json
@@ -324,6 +379,10 @@ def main() -> None:
     lost.add_argument("--split", default="dev", choices=("dev", "test"))
     lost.add_argument("--judged", nargs=2, type=Path, metavar=("SUBSET", "FULL"),
                       help="judgement files of the same split, subset then full")  # fmt: skip
+    wrong = commands.add_parser("wrong", help="wrong answers of one run, by cause (E43)")
+    wrong.add_argument("--split", default="dev", choices=("dev", "test"))
+    wrong.add_argument("answers", type=Path)
+    wrong.add_argument("judged", type=Path)
     args = cli.parse_args()
     if args.command == "embed":
         embed()
@@ -335,6 +394,8 @@ def main() -> None:
         retrieval_report(args.split)
     elif args.command == "losses":
         losses(args.split, tuple(args.judged) if args.judged else None)
+    elif args.command == "wrong":
+        wrong_answers(args.split, args.answers, args.judged)
 
 
 if __name__ == "__main__":

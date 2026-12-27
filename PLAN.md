@@ -51,7 +51,10 @@
 - [x] Full-corpus run after all (D26, 2026-12-27): the chosen stack on all 511,962 documents, test recall@10 0.835 (BM25 0.714), correctness 0.665 (E6 0.580) (E37)
 - [x] Full-corpus follow-ups on dev (2026-12-27): query rewriting (E38), metadata in the answer blocks (E39, no effect), rerank depth 300 alone and with rewriting (E40: recall@10 +0.065, facts in 5,000 +0.068)
 - [x] **Gate (D34):** query rewriting + rerank depth 300 adopted by the owner; test run E42: recall@10 0.874, correctness 0.705 (E6 0.580)
-- [ ] Load test the D34 stack (TTFT with the rewrite call); RESUME bullet 4 is labelled as the stack before D34 until then
+- [x] ~~Load test the D34 stack~~: owner keeps RESUME bullet 4 as labelled (stack before D34), 2026-12-27
+- [x] Wrong dev answers by cause (E43): 39 of 80 had the answer in the context; retrieval leaves 32
+- [x] HyDE for the k-NN half, owner's design (E44): no gold documents gained in the fused top 300 (+0.004), so not reranked; prompt v1 refused on 154 of 300
+- [ ] Next correctness lever after E43/E44: owner to choose (prompt rule for conflicts, larger answer model, or bigger context)
 - [x] FastAPI backend, web UI with clickable citations, streaming; snippets arrive after the answer (D27), long answers split across parallel quote calls (`pipeline.py`, `server.py`, `web/index.html`). Smoke run, 3 dev questions: first token P50 8.0 s, answer 9.0 s, end to end 11.1 s, $0.003 each
 - [x] Load test (E31): step load, usable capacity 8 users (0.69 questions/s), stopped on ttft P99 14.0 s at 12 users with no resource saturated (`docs/capacity.md`)
 - [x] **Gate G, latency budget (D30):** A3, with S2 and both answers started together. E32: every step to 24 users passed, ttft P99 7.7-9.9 s, 2.56 questions/s, $0.0042 per question

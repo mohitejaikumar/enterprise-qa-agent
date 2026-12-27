@@ -1,8 +1,10 @@
-"""Two retrieval changes on the full corpus, dev split only (EVALS E38): a deeper rerank, and
-query rewriting (multi-query).
+"""Retrieval changes on the full corpus, dev split only: a deeper rerank and query rewriting
+(multi-query, E38-E40), and HyDE for the k-NN half (E44).
 
     uv run python -m enterprise_qa.full_retrieval_eval depth --depth 300   # Voyage rerank only
     uv run python -m enterprise_qa.full_retrieval_eval rewrite --dry-run   # Haiku, searches, rerank
+    uv run python -m enterprise_qa.full_retrieval_eval hyde --dry-run      # Haiku, searches
+    uv run python -m enterprise_qa.full_retrieval_eval hyde --rerank add   # Voyage rerank
     uv run python -m enterprise_qa.full_retrieval_eval report
 
 `depth` reranks the whole fused top 300 that `retrieve run --corpus full` kept, instead of its
@@ -12,6 +14,9 @@ words a document would use, and one per part of a multi-part question). The ques
 query go through BM25 and k-NN, all lists are fused by plain RRF, and the fused top 100 is
 reranked against the original question, as in the served stack. Every step caches per question,
 so a rerun resumes.
+`hyde` asks Claude Haiku for a passage that would answer each question (`hyde.py`) and searches
+k-NN with its vector; BM25, the rewrites and the reranker are those of D34. It first reports, at
+no Voyage cost, how many gold documents each variant brings into the fused top 300.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -115,7 +120,27 @@ def depth_run(depth: int, base: str = "served") -> Path:
     return path
 
 
-def call_rewrites(dry_run: bool, workers: int = 6) -> dict[str, Rewrite]:
+class Passage(BaseModel):
+    question_id: str
+    passage: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    usd: float = 0.0
+    latency_ms: float = 0.0
+    error: str = ""
+
+
+def call_haiku[R: Rewrite | Passage](
+    kind: str,
+    path: Path,
+    schema: type[R],
+    build: Callable[[str, str, str], dict[str, Any]],
+    read: Callable[[Any, str], dict[str, Any]],
+    dry_run: bool,
+    workers: int = 6,
+) -> dict[str, R]:
+    """One Haiku call per dev question, cached per question in `path`; failed rows are retried
+    on the next run. `read` turns a reply into the row's fields or raises ValueError."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
@@ -124,18 +149,16 @@ def call_rewrites(dry_run: bool, workers: int = 6) -> dict[str, Rewrite]:
 
     config = load_config()
     settings, price = config.answering, config.prices[config.answering.model]
-    path = rewrites_path()
-    rows = read_rows(path, Rewrite)
+    rows = read_rows(path, schema)
     todo = [q for q in split_all(SPLIT) if q.question_id not in rows or rows[q.question_id].error]
-    requests = {q.question_id: rewrite_request(q.question, settings.model, settings.effort)
-                for q in todo}  # fmt: skip
+    requests = {q.question_id: build(q.question, settings.model, settings.effort) for q in todo}
     worst = sum(worst_case_usd(r, price) for r in requests.values())
-    print(f"rewrites: {len(todo)} to call, worst case ${worst:.3f}")
+    print(f"{kind}: {len(todo)} to call, worst case ${worst:.3f}")
     if dry_run or not todo:
         return rows
     client = connect()
     budget = Budget(Ledger(config.spend.ledger, config.spend.caps_usd), settings.model, price,
-                    run=f"rewrite full-{SPLIT}")  # fmt: skip
+                    run=f"{kind} full-{SPLIT}")  # fmt: skip
     lock = threading.Lock()
 
     def work(q) -> None:
@@ -145,13 +168,10 @@ def call_rewrites(dry_run: bool, workers: int = 6) -> dict[str, Rewrite]:
         message, ms = call_model(client, request)
         usd = budget.settle(reserved, message.usage)
         usage = message.usage
-        row = Rewrite(question_id=q.question_id, input_tokens=usage.input_tokens,
-                      output_tokens=usage.output_tokens, usd=usd, latency_ms=ms)  # fmt: skip
+        row = schema(question_id=q.question_id, input_tokens=usage.input_tokens,
+                     output_tokens=usage.output_tokens, usd=usd, latency_ms=ms)  # fmt: skip
         try:
-            if message.stop_reason != "end_turn":
-                raise ValueError(f"stop reason {message.stop_reason}")
-            reply = "".join(b.text for b in message.content if b.type == "text")
-            row.queries = parse_queries(reply, q.question)
+            row = row.model_copy(update=read(message, q.question))
         except (ValueError, KeyError, TypeError) as e:
             row.error = str(e)
         with lock, path.open("a") as f:
@@ -159,10 +179,17 @@ def call_rewrites(dry_run: bool, workers: int = 6) -> dict[str, Rewrite]:
 
     with ThreadPoolExecutor(workers) as pool:
         list(pool.map(work, todo))
-    rows = read_rows(path, Rewrite)
-    print(f"rewrites: {sum(bool(r.error) for r in rows.values())} errors, "
+    rows = read_rows(path, schema)
+    print(f"{kind}: {sum(bool(r.error) for r in rows.values())} errors, "
           f"${sum(r.usd for r in rows.values()):.4f}")  # fmt: skip
     return rows
+
+
+def call_rewrites(dry_run: bool) -> dict[str, Rewrite]:
+    from enterprise_qa.rewrite import read_reply
+
+    return call_haiku("rewrite", rewrites_path(), Rewrite, rewrite_request,
+                      lambda m, q: {"queries": read_reply(m, q)}, dry_run)  # fmt: skip
 
 
 def rewrite_run(dry_run: bool, weighted: bool = False) -> Path | None:
@@ -211,6 +238,140 @@ def rewrite_run(dry_run: bool, weighted: bool = False) -> Path | None:
     return path
 
 
+HYDE_VARIANTS = ("replace", "replace-query", "add", "d34")
+
+
+def hyde_passages_path() -> Path:
+    return cache() / f"full-{SPLIT}-hyde-passages.jsonl"
+
+
+def hyde_lists_path() -> Path:
+    return cache() / f"full-{SPLIT}-hyde-lists.jsonl"
+
+
+def hyde_path(variant: str) -> Path:
+    return cache() / f"full-{SPLIT}-hyde-{variant}-rerank300.jsonl"
+
+
+class Lists(BaseModel):
+    """Every top-300 list one question can fuse: `bm25:q` and `knn:q` for the question,
+    `knn:hyde` and `knn:hyde-query` for its passage embedded as a document and as a query, and
+    `bm25:rN` and `knn:rN` for each rewrite."""
+
+    question_id: str
+    lists: dict[str, list[str]]
+
+
+def hyde_fused(lists: Mapping[str, Sequence[str]], variant: str) -> list[str]:
+    """The fused top 300 of one variant. All keep the question's BM25 and the D34 rewrites;
+    `replace` swaps the question's k-NN for the passage's, `add` searches with both, and `d34`
+    is the D34 stack itself, to check that these lists reproduce it."""
+    vector = {"replace": ["knn:hyde"], "replace-query": ["knn:hyde-query"],
+              "add": ["knn:q", "knn:hyde"], "d34": ["knn:q"]}[variant]  # fmt: skip
+    rewrites = sorted({k.split(":")[1] for k in lists if k.split(":")[1].startswith("r")})
+    names = ["bm25:q", *vector, *(f"{kind}:{r}" for r in rewrites for kind in ("bm25", "knn"))]
+    return fuse([lists[n] for n in names])[:DEPTH]
+
+
+def hyde_lists(dry_run: bool) -> dict[str, Lists]:
+    """HyDE passages (Haiku), then every search list for the dev questions with gold documents.
+    No rerank: this step costs a Haiku call and a few embedding tokens per question."""
+    from enterprise_qa.embed_eval import encode_queries
+    from enterprise_qa.hyde import read_reply
+    from enterprise_qa.hyde import request as hyde_request
+    from enterprise_qa.retrieve import Retriever
+
+    passages = call_haiku("hyde", hyde_passages_path(), Passage, hyde_request,
+                          lambda m, _q: {"passage": read_reply(m)}, dry_run)  # fmt: skip
+    rewrites = call_rewrites(dry_run=True)
+    questions = [q for q in split_all(SPLIT) if q.gold_doc_ids]
+    path = hyde_lists_path()
+    done = read_rows(path, Lists)
+    todo = [q for q in questions if q.question_id not in done]
+    print(f"searches: {len(todo)} questions, {2 + 2 * MAX_QUERIES + 2} lists at most each")
+    if dry_run or not todo:
+        return done
+    if failed := [q.question_id for q in todo if passages[q.question_id].error]:
+        raise SystemExit(f"{len(failed)} passages failed, rerun to retry: {failed[:5]}")
+    r = Retriever("full", rewrite=False)
+    texts = [passages[q.question_id].passage for q in todo]
+    as_document = r.encoder.encode(texts, input_type="document")
+    as_query = r.encoder.encode(texts, input_type="query")
+
+    def hits(index: str, body: dict) -> list[str]:
+        return [h["_id"] for h in r.client.search(index=index, body=body)["hits"]["hits"]]
+
+    with path.open("a") as out:
+        for n, q in enumerate(todo):
+            queries = [q.question, *rewrites[q.question_id].queries]
+            vectors = encode_queries(r.model, r.encoder, queries)
+            lists: dict[str, list[str]] = {}
+            for i, (text, vector) in enumerate(zip(queries, vectors, strict=True)):
+                name = "q" if i == 0 else f"r{i}"
+                keyword, body, dense = r.bodies(text, vector, None)
+                lists[f"bm25:{name}"] = hits(keyword, body)
+                lists[f"knn:{name}"] = hits(r.vector, dense)
+            for name, vector in (("hyde", as_document[n]), ("hyde-query", as_query[n])):
+                lists[f"knn:{name}"] = hits(r.vector, r.bodies(q.question, vector, None)[2])
+            out.write(Lists(question_id=q.question_id, lists=lists).model_dump_json() + "\n")
+            out.flush()
+            if (n + 1) % 50 == 0:
+                print(f"{n + 1}/{len(todo)}", flush=True)
+    return read_rows(path, Lists)
+
+
+def hyde_candidates(lists: Mapping[str, Lists]) -> dict:
+    """Free check before any rerank: gold documents inside each variant's fused top 300,
+    against the D34 run, paired by question."""
+    import numpy as np
+
+    from enterprise_qa.retrieval_metrics import bootstrap_means
+
+    questions = [q for q in split_all(SPLIT) if q.gold_doc_ids and q.question_id in lists]
+    served = read_rows(depth_path(DEPTH, "rewrite"), Retrieved)
+
+    def share(ids: Sequence[str], gold: Sequence[str]) -> float:
+        docs = {c.split("#")[0] for c in ids}
+        return sum(g in docs for g in gold) / len(gold)
+
+    base = {q.question_id: share(served[q.question_id].chunk_ids, q.gold_doc_ids)
+            for q in questions}  # fmt: skip
+    print(f"\n### Gold documents in the fused top 300, dev ({len(questions)} questions)\n")
+    print("| Variant | Gold share | Questions with no gold doc | vs D34 run, paired 95% | "
+          "Questions up / down |\n| --- | ---: | ---: | --- | ---: |")  # fmt: skip
+    print(f"| D34 run (cached) | {np.mean(list(base.values())):.3f} | "
+          f"{sum(v == 0 for v in base.values())} | | |")  # fmt: skip
+    result = {}
+    for variant in HYDE_VARIANTS:
+        got = {q.question_id: share(hyde_fused(lists[q.question_id].lists, variant),
+                                    q.gold_doc_ids) for q in questions}  # fmt: skip
+        gaps = [{"share": got[q] - base[q]} for q in got]
+        d = bootstrap_means(gaps, 2_000, 0)["share"]
+        up = sum(got[q] > base[q] for q in got)
+        down = sum(got[q] < base[q] for q in got)
+        print(f"| {variant} | {np.mean(list(got.values())):.3f} | "
+              f"{sum(v == 0 for v in got.values())} | {d.mean:+.3f} ({d.low:+.3f} to "
+              f"{d.high:+.3f}) | {up} / {down} |")  # fmt: skip
+        result[variant] = {"share": float(np.mean(list(got.values()))), "delta": d.model_dump(),
+                           "up": up, "down": down}  # fmt: skip
+    return result
+
+
+def hyde_rerank(variant: str) -> Path:
+    """Rerank one variant's fused top 300 against the original question (Voyage, paid)."""
+    from enterprise_qa.retrieve import Retriever
+
+    lists = read_rows(hyde_lists_path(), Lists)
+    questions = [q for q in split_all(SPLIT) if q.gold_doc_ids]
+    if missing := [q.question_id for q in questions if q.question_id not in lists]:
+        raise SystemExit(f"{len(missing)} questions have no lists yet: run `hyde` first")
+    runs = {q: Retrieved(question_id=q, chunk_ids=hyde_fused(row.lists, variant))
+            for q, row in lists.items()}  # fmt: skip
+    path = hyde_path(variant)
+    rerank_rows(runs, Retriever("full", rewrite=False), DEPTH, questions, path)
+    return path
+
+
 def report(depth: int = 300) -> dict:
     """Each change against the served stack on the same dev questions, paired."""
     import numpy as np
@@ -225,7 +386,9 @@ def report(depth: int = 300) -> dict:
              ("rewriting, question weighted", rewrite_path(True)),
              (f"rewriting + rerank top {depth}", depth_path(depth, "rewrite")),
              (f"rewriting, weighted + rerank top {depth}",
-              depth_path(depth, "rewrite-weighted"))]  # fmt: skip
+              depth_path(depth, "rewrite-weighted")),
+             *((f"HyDE {v} + rewriting + rerank top 300", hyde_path(v))
+               for v in HYDE_VARIANTS)]  # fmt: skip
     for name, path in named:
         if rows := read_rows(path, Retrieved):
             variants[name] = rows
@@ -292,6 +455,9 @@ def main() -> None:
     rewrite = commands.add_parser("rewrite", help="multi-query search, then rerank top 100")
     rewrite.add_argument("--dry-run", action="store_true")
     rewrite.add_argument("--weighted", action="store_true", help="the question holds half the vote")
+    hyde = commands.add_parser("hyde", help="HyDE for the k-NN half; free check before rerank")
+    hyde.add_argument("--dry-run", action="store_true")
+    hyde.add_argument("--rerank", choices=HYDE_VARIANTS, help="rerank this variant (Voyage)")
     rep = commands.add_parser("report", help="paired comparison against the served stack")
     rep.add_argument("--depth", type=int, default=300)
     args = cli.parse_args()
@@ -299,6 +465,11 @@ def main() -> None:
         depth_run(args.depth, args.base)
     elif args.command == "rewrite":
         rewrite_run(args.dry_run, args.weighted)
+    elif args.command == "hyde":
+        if args.rerank:
+            hyde_rerank(args.rerank)
+        elif lists := hyde_lists(args.dry_run):
+            hyde_candidates(lists)
     else:
         report(args.depth)
 

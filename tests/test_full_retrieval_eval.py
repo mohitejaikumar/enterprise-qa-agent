@@ -23,3 +23,14 @@ def test_weighted_fusion_gives_the_question_half_the_vote() -> None:
     # weighted, the question's lists count twice, so "a" beats "b" and "c"
     assert fused_lists([["a"], ["a"], ["b"], ["b"], ["b"], ["b"]], 2, weighted=False)[0] == "b"
     assert fused_lists([["a"], ["a"], ["b"], ["c"], ["b"], ["c"]], 2, weighted=True)[0] == "a"
+
+
+def test_hyde_variants_swap_only_the_question_vector_list() -> None:
+    from enterprise_qa.full_retrieval_eval import hyde_fused
+
+    lists = {"bm25:q": ["a"], "knn:q": ["q"], "knn:hyde": ["h"], "knn:hyde-query": ["hq"],
+             "bm25:r1": ["b"], "knn:r1": ["k"]}  # fmt: skip
+    assert set(hyde_fused(lists, "d34")) == {"a", "q", "b", "k"}
+    assert set(hyde_fused(lists, "replace")) == {"a", "h", "b", "k"}
+    assert set(hyde_fused(lists, "replace-query")) == {"a", "hq", "b", "k"}
+    assert set(hyde_fused(lists, "add")) == {"a", "q", "h", "b", "k"}

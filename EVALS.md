@@ -1522,3 +1522,61 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - Turned right, `qst_0135` (basic): E37 recommended the wrong step after a demotion.
 - Turned wrong, `qst_0116` (basic): gives 90 days but also offers 30 days as a competing duration.
 - Turned wrong, `qst_0136` (basic): right mitigation, plus a drain-timeout change from another document.
+
+### E43. Where the 80 wrong dev answers of E41 come from (2026-12-27, `full_corpus wrong`, dev only)
+
+- **Question:** recall@10 is 0.877 on dev, but correctness is 0.716. Which wrong answers would better retrieval fix, and which would it not?
+- **Config:** E41's answers (D34 retrieval, plain E17 answer, Claude Haiku 5.5, 5,000 tokens) and their gpt-6-luna judgements, 282 dev questions with gold documents. Each wrong answer gets one cause from its own context: it declined; a gold document never reached the context (with one or several gold documents); the gold documents' chunks in the context held under 90% of the answer's words (facts in 5,000); or they held the answer. The judge's reasons in the last two groups were then read by hand.
+- **Cost:** $0, cached files only.
+- **Takeaway:** in 39 of the 80 the answer's words were in the context (22 with facts ≥ 0.9, 17 with the gold document in but facts under 0.9), so the model, not the search, missed. Reading the judge's reasons: about 20 hedge ("unconfirmed", "conflicting", "no single default") although a block states the answer, and about 10 take the answer from a same-topic document. Retrieval leaves 32: 19 questions that need several documents (project_related 11, completeness 7) and 13 single-document misses, plus 5 of the 9 refusals, which had no gold document at all.
+
+| Cause, dev, E41 (282) | Answers | Points of correctness |
+| --- | ---: | ---: |
+| Abstained | 9 | 3.2 |
+| Gold documents missing, several needed | 19 | 6.7 |
+| Gold document missing (one needed) | 13 | 4.6 |
+| Gold document in, facts < 0.9 | 17 | 6.0 |
+| Facts in context, still wrong | 22 | 7.8 |
+
+- By type: semantic 28 wrong of 75 (7 abstained, 9 gold missing, 8 facts < 0.9, 4 facts in); project_related 17 of 24 (11 several missing); completeness 9 of 12 (7 several missing); basic 12 of 105.
+- Single-document misses: 9 never reach the fused top 300; 5 are in it at ranks 17-73 but below the context's 15 chunks.
+- A bigger context does little for the several-document questions (free simulation on the reranked lists): 15 → 45 chunks raises their gold-document share from 0.71 to 0.80, but the share of these questions with every gold document in the context goes only from 0.51 to 0.55; single-document questions 0.916 → 0.930. Capping chunks per document changes nothing (contexts already hold 12.3 documents in 15 chunks).
+- The hedging is partly by design: the near-match and candidates rules (E23-E28, D29) make the model name competing candidates instead of picking one, which halved wrong answers on the hidden-evidence set. A rule to commit to one answer has to be measured on both sets.
+
+**Examples:**
+- Hedges, `qst_0128` (basic): gives the gold window, then says there is no single standard and lists alternatives.
+- Hedges, `qst_0413` (conflicting_info): names cost-ops, then claims the 72-hour window was replaced by a five-business-day one.
+- Takes another document's answer, `qst_0245` (semantic): names Garnet Systems Corp. instead of Onyx Cloud Labs; the gold chunk was in the context.
+- Several documents, `qst_0365` (project_related): 9 gold documents at document ranks 3 to 78; the context holds 4 of them.
+- Single-document miss, `qst_0043` (basic): the gold document is not in the fused top 300.
+
+### E44. HyDE for the k-NN half (2026-12-27, `5e68921` + `hyde.py`, `full_retrieval_eval hyde`, dev only)
+
+- **Question:** the 13 single-document misses and the semantic questions (E43) are worded unlike their documents. Does HyDE help: k-NN searches with the vector of a passage written to look like the answer, while BM25, the D34 rewrites and the reranker keep the original question (the owner's design)?
+- **Config:** Claude Haiku 5.5 (effort low, adaptive thinking) writes a passage of about 120 words in the style of the source for each dev question (`hyde.py`). It is embedded with voyage-4-lite both as a document and as a query. Variants, each on top of D34 (question BM25 + 2-3 rewrites through BM25 and k-NN, plain RRF, fused top 300): **replace** (the question's k-NN list becomes the passage's, embedded as a document), **replace-query** (same, embedded as a query), **add** (the passage's list beside the question's). A `d34` row rebuilt from the same lists reproduces the cached D34 run exactly. A free check runs first: how many gold documents each variant brings into the fused top 300, which is the set the reranker reads. The rule, fixed before the run: rerank (Voyage, paid) only a variant that brings gold documents in.
+- **Prompt v1 failed:** told only to "write a plausible detail", Haiku refused on 154 of 300 questions ("I can't retrieve that draft spec, and I shouldn't invent its contents"), so half the vectors were of refusals. v2 says the passage is a search key that nobody reads and that is thrown away after embedding: 0 refusals. The numbers below are v2; v1's files are kept (`full-dev-hyde-v1-*.jsonl`).
+- **Cost:** Anthropic $0.16 (v1 $0.10 with one retry, v2 $0.06; total $21.16 of $25); Voyage $0.007 of embeddings (total $12.57 of $13). No rerank, no judging.
+- **Latency:** the HyDE call takes P50 2.6 s and P99 3.8 s (353 output tokens with thinking), against 1.3 s and 3.0 s for the rewrite call. In the app the two would run together, so the vector searches would wait about 1.3 s more at P50.
+- **Takeaway:** no gain, so no rerank was run. The best variants bring gold documents into the fused top 300 for 3 more questions and lose 1 (+0.004, −0.001 to +0.012); the fused sets are 89-90% the same chunks. The passage's own vector finds fewer gold documents than the question's (top 10: 0.518 against 0.592). Only on semantic questions is it better (top 50: 0.587 against 0.533), and the D34 rewrites already reach most of those. The likely reason is that the corpus is one fictional company: a passage Haiku makes up uses generic names and numbers and lands among same-topic documents, while voyage-4-lite's query embedding already maps the question to the document side.
+
+| Dev, full corpus (282) | Gold-document share in fused top 300 | Questions with no gold document there | vs D34, paired 95% | Questions up / down |
+| --- | ---: | ---: | --- | ---: |
+| D34 (E40) | 0.935 | 15 | – | – |
+| replace | 0.938 | 14 | +0.004 (−0.007 to +0.017) | 3 / 2 |
+| replace-query | 0.935 | 15 | +0.000 (−0.010 to +0.011) | 2 / 1 |
+| add | 0.938 | 14 | +0.004 (−0.001 to +0.012) | 3 / 1 |
+
+| One list alone, dev (282) | Gold share, top 10 | Top 50 | Top 300 |
+| --- | ---: | ---: | ---: |
+| BM25, question | 0.652 | 0.766 | 0.862 |
+| k-NN, question | 0.592 | 0.705 | 0.801 |
+| k-NN, HyDE passage as a document | 0.518 | 0.660 | 0.767 |
+| k-NN, HyDE passage as a query | 0.480 | 0.641 | 0.775 |
+
+- Top 50 by type, question → passage: semantic 0.533 → 0.587, miscellaneous 0.750 → 0.833; basic 0.810 → 0.695, conflicting_info 0.792 → 0.625, intra_document_reasoning 0.792 → 0.708, project_related 0.707 → 0.671.
+
+**Examples:**
+- Helped, `qst_0051` (basic) and `qst_0293` (semantic): no gold document in D34's top 300; with `replace` one comes in.
+- Hurt, `qst_0134` (basic): `replace` drops the only gold document from the top 300.
+- Hurt, `qst_0006` (basic, v1): the question's k-NN had the gold document at rank 2; the refusal's vector put it at 51.
+- Helped, `qst_0461` (miscellaneous, v1): the passage ("Kitchen Fridge Cleanup - Proposal") ranks the gold document 1st where the question's k-NN missed it; everyday topics are where a made-up passage looks most like the real one.
