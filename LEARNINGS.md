@@ -145,6 +145,51 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ### 44. "The gold document was in the context" is not "the answer was in the context"
 - Benchmarks label documents, so recall, precision and our refusal report all counted a document as present when any chunk of it was. A chunk judge showed that gold documents were in the context for 93.4% of questions, but only 77.6% of answer facts were. 30% of gold-document chunks shown held nothing the answer needed, and 3 of the 6 "false refusals with the evidence present" never saw the chunk with the answer (E29). Measure at the unit the model reads.
 
+## Latency and load
+
+### 45. A metric can fall on test for a reason the change did not cause
+- Faithfulness was 0.910 on dev and 0.869 on test (E30). It was as low on the 160 answers D29 never touched (0.874), so the split, not the route, explains it. Compare the touched and untouched questions before blaming the change.
+
+### 46. A P99 over 100 requests is the slowest one or two
+- At 12 users the ttft P99 rested on 1-2 requests out of about 100, and it was already 11.8 s at 2 users (E31). The step from 8 to 12 users was partly noise. Read a tail with its count, and do not tune against one slow request.
+
+### 47. Start the slow check with the answers, not before them
+- S2 ran before the answer, so its tail added to the wait for the first token. Starting S2 and both answers together (A3) kept the ttft P99 at 7.7-9.9 s from 1 to 24 users and raised capacity from 0.69 to at least 2.56 questions a second (E31, E32). The price is the answer we throw away: +29% per question.
+
+### 48. A closed-loop load test cannot fail its latency rule
+- Every step "passed" with the paid APIs faked, because users who wait send fewer requests (coordinated omission). The real limit showed as throughput that stopped rising at 32 users, about 3.1 questions a second (E33). Read the throughput curve, not only the pass marks.
+
+### 49. Fake the paid APIs to find your own bottleneck
+- With the APIs faked, the limit was our server: FastAPI gave each of about 90 streamed events its own trip through a 40-thread pool, while threads waited on S2 and quotes (E33). An async request path removed it; throughput then grew with users up to 16.3 a second, and the next sign was OpenSearch on the same laptop (E34).
+
+### 50. A per-minute token limit is a bucket
+- Real Anthropic calls handled 7.5 questions a second, above the paper ceiling of about 5.4, because a 30 s burst fits in a limit that refills continuously (E35). Sustained, it would be refused within a minute or two. A load step shorter than the limit's window cannot test it.
+
+## Permissions
+
+### 51. Filter by permission before ranking, not after
+- Filtering the top results after the search left a one-group guest with no chunks at all in 60% of pairs (E36). Filtering inside both searches kept every matching chunk, but filtered HNSW found fewer true neighbours at depth (0.954 → 0.837-0.864) unless `ef` was raised to 1,600. Broad users barely noticed either way, so test with the narrowest user (D33, proposed).
+
+## The full corpus
+
+### 52. The subset's winner still won on all 512K documents, by less
+- The same stack lost 12-13 points of recall@10 on the full corpus, mostly before the reranker: gold documents outside the fused top 300 rose from 24 to 63 of 454 on dev (E37). It still beat Phase 0's BM25 on the same corpus by 12 points on test, and the correctness gain from search (+8.5) matched the earlier projection (+7.5). Choosing on a subset worked; reporting from it did not.
+
+### 53. Two fixes for different misses add up
+- Reranking 300 chunks instead of 100 lifts gold documents already ranked 101-300 (+4.4 recall@10). Query rewriting brings new ones into the 300 (+2.2). Together: +6.5, and semantic questions 0.613 → 0.813 (E38, E40). Giving the question half the fusion vote did not help. Find out where the gold documents are lost first, then pick the fix for that place.
+
+### 54. Check the cheapest upstream number before paying for the rest
+- HyDE's made-up passage found fewer gold documents than the question itself (top 10: 0.518 against 0.592), and it changed the fused top 300 for 4 questions out of 282 (E44). That free check stopped the idea at $0.16, before any rerank or judge run. A passage invented about a fictional company uses generic names and lands among same-topic documents.
+
+### 55. Read the wrong answers before buying a bigger model
+- In 39 of 80 wrong dev answers the answer's words were in the context; about 20 hedged although a block stated the answer (E43). Claude Sonnet 5.6 cost 19 times as much and moved that 39 only to 33, with correctness +1.8 inside the noise (E45). Adding metadata to the blocks did nothing either (E39). The habit came from the prompt, not the model's size.
+
+### 56. The caution that costs correctness is the caution that stops wrong answers
+- A rule to commit to what a block states raised correctness 3.2 points (lower bound 0) but turned partial answers into confident ones when the evidence was hidden: 64 wrong full answers against 40 and 51 for two runs of the plain prompt (E46). One prompt cannot tell "the evidence is there" from "the evidence is missing". Writing the pass rule before the run kept a +3.2 from being adopted.
+
+### 57. Check the judge on the answers the system gives now
+- On baseline answers the judge matched the owner 27 of 30 times; on the final system's hedged answers, 24 of 30 (κ 0.61). It failed 5 answers that gave the gold fact and added a caveat (E47). That moves correctness by under a point, but 3 of the commit rule's 16 gains were these false rejects, not fixes. A judge calibrated on old answers can drift when the answers change.
+
 ## Cost and working method
 
 ### 15. Measure tokens on a small pilot before planning a budget
@@ -172,8 +217,15 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 | 300 dev / 200 test (D4) | More dev questions | An honest final number | Wider error bars on both |
 | 30 hand labels (D11) | 100 or more | Feasible for one person | Cannot separate judges that are 1 or 2 answers apart |
 | "Partial" support counts in citation precision | Only full support counts | Accepts sentences that need several sources | Depends on the judge telling "partial" from "contradicts" (learning 2) |
+| S2 and both answers started together (A3, D30) | S2 first, then the answer | ttft P99 −29% at 12 users; capacity 0.69 → 2.56+ questions a second | +29% cost per question: one answer is thrown away |
+| An async request path (D31) | Sync generators in FastAPI's thread pool | Throughput that grows with users, 16.3 a second with fakes | A rewrite of the server and its tests |
+| Query rewriting + rerank top 300 on the full corpus (D34) | The subset's stack unchanged; HyDE | Recall@10 +6.5 dev, +3.9 test; correctness +6.4 dev | A Haiku call first and 3x reranker tokens; retrieval P50 1.9 → 4.6 s |
+| Haiku 5.5 for answers (E45) | Sonnet 5.6 | 1/19 of the answer cost, P95 7.6 s against 11.0 s | +1.8 correctness that may be noise; +4.3 completeness |
+| A cautious answer step (D36) | A rule to commit to the stated answer | Fewer confident wrong answers when evidence is missing | About 20 hedged answers that were right in the context |
 
 ## Known limits
 - Planted errors were written and checked by Claude, so they are its idea of realistic errors. The answers are also Claude's.
 - The hand labels come from one person.
 - The judges run at low reasoning effort, while the paper used GPT-5.4 at medium.
+- The owner's labels on hedged answers (E47) are 30 answers from one person, on correctness only.
+- Load tests ran on one laptop before D34, so they do not time today's slower retrieval under load.
