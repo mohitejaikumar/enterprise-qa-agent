@@ -1368,6 +1368,17 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - Answer latency, one at a time: P50 3.1 s, P95 7.2 s (answer call only).
 - "Quotes word for word" uses `docs/ablations.md`'s count (cited sentence-chunk pairs); its E30 figure is 96.4% on this count.
 
+**Where the drop comes from** (`full_corpus losses`, $0, from cached runs and judgements):
+
+| Gold documents, test (287) | Top 10 | Reranked, below 10 | Fused 101-300 | Not in top 300 |
+| --- | ---: | ---: | ---: | ---: |
+| Subset | 265 (92.3%) | 15 (5.2%) | 4 (1.4%) | 3 (1.0%) |
+| Full | 232 (80.8%) | 22 (7.7%) | 10 (3.5%) | 23 (8.0%) |
+
+- Of the 33 more gold documents that miss the top 10, 26 never reach the reranker's 100 (20 are not even in the fused top 300). Most of the loss is candidate generation, not reranking. Dev shows the same pattern: not in the top 300 rises from 24 to 63 of 454.
+- By type, test: semantic loses 12 of its 19 misses outside the top 300 (reworded questions: BM25 has no shared words, and k-NN finds documents on the same topic among 10 times more neighbours). project_related loses 13 of its 21 inside the reranked 100: the reranker sees the gold document, but other documents about the same project outrank it.
+- Answers: 38 answers flip from right to wrong and 8 from wrong to right. Of the 38, 18 lost the gold document from the context, and one has no gold document. In 19 the gold document is in the context (in 13 of them at rank 1), but a document on the same topic with a different value is too. The answer then hedges ("conflicting limits", "the default needs confirmation"), declines, or picks the wrong value (+8% for 10%, v3.2.0 for v2.4.1). With the gold document in the context, correctness falls from 0.877 (171) to 0.801 (146).
+
 **Failure examples** (gold document rank, subset → full; right on the subset, wrong on the full corpus):
 - `qst_0058` (basic, "In the email thread about renewing the feature flag vendor for Redwood, what peak burst capacity…"): 1 → outside the top 300. Another company's Gmail thread about a vendor renewal ranks first.
 - `qst_0187` (semantic, a model experiment with rising harmful-output warnings): 1 → outside the top 300. A Google Drive draft on canary fallback and telemetry ranks first.

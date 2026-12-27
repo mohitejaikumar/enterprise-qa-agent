@@ -5,6 +5,7 @@
     uv run python -m enterprise_qa.full_corpus index-vectors   # HNSW fp16, after embed
     uv run python -m enterprise_qa.retrieve run --split dev --corpus full   # then --split test
     uv run python -m enterprise_qa.full_corpus report --split dev
+    uv run python -m enterprise_qa.full_corpus losses --split test --judged SUBSET FULL
 
 `embed` reuses the subset's vectors for every chunk whose id and text match (209,155) and
 embeds the rest with voyage-4-lite, saving every 10,000 chunks so an interrupted run resumes
@@ -208,6 +209,50 @@ def phase0_baseline(split: str, full_runs: dict) -> dict:
     return {"means": means, "delta": {m: delta[m].model_dump() for m in metrics}}
 
 
+STAGES = ("top 10", "reranked, below 10", "fused 101-300", "not in top 300")
+
+
+def gold_stages(chunk_ids: list[str], gold_doc_ids: tuple[str, ...]) -> list[str]:
+    """Where each gold document ends up in a `retrieve run` ranking: the reranked top 100
+    chunks come first, then the rest of the fused top 300."""
+    docs = list(dict.fromkeys(c.split("#")[0] for c in chunk_ids))
+    pool = {c.split("#")[0] for c in chunk_ids[:100]}
+    return [STAGES[0] if g in docs[:10] else STAGES[1] if g in pool
+            else STAGES[2] if g in docs else STAGES[3] for g in gold_doc_ids]  # fmt: skip
+
+
+def losses(split: str, judged: tuple[Path, Path] | None = None) -> None:
+    """Where the full corpus loses gold documents (stage of each gold document, subset and
+    full), and, given both judgement files (subset, full), which answers flip and why."""
+    import json
+    from collections import Counter
+
+    from enterprise_qa.retrieve import load
+    from enterprise_qa.stack_eval import split_questions
+
+    questions = [q for q in split_questions(split) if q.gold_doc_ids]
+    runs = {"subset": load(split), "full": load(split, "full")}
+    print(f"\n### {split}: gold documents by stage ({len(questions)} questions)\n")
+    print("| Corpus | " + " | ".join(STAGES) + " |\n| --- |" + " ---: |" * len(STAGES))
+    for corpus, run in runs.items():
+        stages = (gold_stages(run[q.question_id].chunk_ids, q.gold_doc_ids) for q in questions)
+        counts = Counter(s for row in stages for s in row)
+        n = sum(counts.values())
+        print(f"| {corpus} | " + " | ".join(f"{counts[s]} ({counts[s] / n:.1%})" for s in STAGES)
+              + " |")  # fmt: skip
+    if judged is None:
+        return
+    sub, full = ({r["question_id"]: r for r in map(json.loads, p.read_text().splitlines())}
+                 for p in judged)  # fmt: skip
+    lost = [q for q in sub if sub[q]["correct"] and not full[q]["correct"]]
+    gained = sum(not sub[q]["correct"] and full[q]["correct"] for q in sub)
+    print(f"\nRight on the subset, wrong on the full corpus: {len(lost)}; the reverse: {gained}")
+    for label, ok in (("gold document in the context", True), ("gold document missing", False)):
+        ids = [q for q in lost if full[q]["gold_in_context"] is ok]
+        outcomes = Counter(full[q]["outcome"] for q in ids).most_common()
+        print(f"- {label}: {len(ids)} (" + ", ".join(f"{k} {v}" for k, v in outcomes) + ")")
+
+
 def retrieval_report(split: str) -> dict:
     """The served stack (`retrieve run`) on the subset and on the full corpus, same questions."""
     import json
@@ -275,6 +320,10 @@ def main() -> None:
     commands.add_parser("index-vectors", help="HNSW fp16 index, after `embed`")
     report = commands.add_parser("report", help="subset against full corpus, retrieval")
     report.add_argument("--split", default="dev", choices=("dev", "test"))
+    lost = commands.add_parser("losses", help="where the full corpus loses gold documents")
+    lost.add_argument("--split", default="dev", choices=("dev", "test"))
+    lost.add_argument("--judged", nargs=2, type=Path, metavar=("SUBSET", "FULL"),
+                      help="judgement files of the same split, subset then full")  # fmt: skip
     args = cli.parse_args()
     if args.command == "embed":
         embed()
@@ -284,6 +333,8 @@ def main() -> None:
         index_vectors()
     elif args.command == "report":
         retrieval_report(args.split)
+    elif args.command == "losses":
+        losses(args.split, tuple(args.judged) if args.judged else None)
 
 
 if __name__ == "__main__":
