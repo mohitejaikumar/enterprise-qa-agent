@@ -381,6 +381,28 @@ Gates A-G are open until eval numbers exist.
 
 - **Switched off for now (owner, 2026-12-26):** `enabled = false` under `[acl]` in `config.toml`. The code, the side index and the tests stay; the server and the CLI refuse a request that names a user until it is switched on.
 
+## D34. Retrieval on the full corpus: query rewriting and rerank depth 300 (2026-12-27)
+- **Question:** On all 512K documents, most lost gold documents never reach the reranker (E37: on dev, 63 of 454 are outside the fused top 300 and 28 sit in places 101-300). What should the served stack add, given that each fix costs latency?
+- **Options** (dev, full corpus, 282 questions with gold documents; E38-E41):
+
+| Option | Recall@10 | Facts in 5,000 | Correctness (plain answer) | Added latency | Rerank tokens per question |
+| --- | ---: | ---: | ---: | --- | ---: |
+| A. As before (E37) | 0.812 | 0.783 | 0.652 | – | 49.7K |
+| B. Rerank the fused top 300 | 0.856 | 0.826 | not run | rerank P50 +0.2 s, P99 2.4 → 4.8 s | 148K |
+| C. Rewriting + rerank top 300 | **0.877** | **0.852** | **0.716** | Haiku call P50 1.3 s, P99 3.0 s before the extra searches; rerank P99 3.2 s | 146K |
+| D. Rewriting alone | 0.834 | 0.812 | not run | Haiku call | 49.1K |
+
+- **Evidence:** C against A, paired: recall@10 +0.065 (+0.038 to +0.094), facts in 5,000 +0.068 (+0.043 to +0.095), correctness +0.064 (+0.018 to +0.110), semantic questions 0.413 → 0.627 correct. Giving the question half the RRF vote did not help (E40). Metadata headers in the answer blocks did not help either (E39) and are not part of this decision.
+- **Choice:** C, chosen by the owner on the coding agent's recommendation. `[retrieval] rewrite = true`, `rerank_depth = 300` in `config.toml`.
+- **Why:** the gain is largest where the full corpus hurts most, on reworded questions, and it reaches the answers.
+- **How it works:** Claude Haiku 5.5 (effort low, structured outputs) writes two or three queries (`rewrite.py`). The question and each query go through BM25 and k-NN, top 300 each; plain RRF fuses every list; the reranker reads the fused top 300 against the original question. In the app, the question's own searches run while the rewrite call is in flight. If the rewrite fails, the question is searched alone and the error is kept.
+- **Trade-offs accepted:**
+  - Time to first token rises by about the rewrite call plus the extra searches and the larger rerank; not yet load tested. The E31-E32 latency numbers describe the stack before D34.
+  - Three times the reranker input: about $3 per 1,000 questions after the free tokens, against $1, plus about $0.1 for Haiku.
+  - Completeness questions (8-9 gold documents) lose a little: more candidates compete for ten places.
+  - Fake-API load tests (`fakes.py`) leave the rewrite out, because there are no recorded rewrite times to replay.
+- **Consequences:** a test run of the whole pipeline on the full corpus with this stack (E42), then README and RESUME on its numbers. A run with these settings writes to its own file (`-rewrite-rerank300`), so E37's runs stay.
+
 ## Open
 - Permissions: built and measured (E36); the design is D33, proposed and pending the owner.
 

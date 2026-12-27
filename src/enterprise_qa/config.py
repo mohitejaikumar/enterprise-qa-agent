@@ -95,6 +95,13 @@ class Answering(BaseModel):
     max_output_tokens: int
 
 
+class Retrieval(BaseModel):
+    """The served stack's two D34 settings; the defaults are the stack before D34."""
+
+    rewrite: bool = False  # Claude Haiku writes extra search queries (rewrite.py)
+    rerank_depth: int = 100  # fused chunks the reranker reads
+
+
 class Judging(BaseModel):
     candidates: list[str]
 
@@ -122,6 +129,7 @@ class Config(BaseModel):
     postgres: Postgres
     acl: AclRules = AclRules()
     answering: Answering
+    retrieval: Retrieval = Retrieval()
     judging: Judging
     prices: dict[str, Price]
 

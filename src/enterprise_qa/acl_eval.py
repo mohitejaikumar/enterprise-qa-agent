@@ -81,7 +81,7 @@ class Bench:
         from enterprise_qa.meta_eval import BASE
         from enterprise_qa.retrieve import Retriever
 
-        self.retriever = Retriever()
+        self.retriever = Retriever(rewrite=False)  # searches are timed and paid by hand here
         self.retriever.encoder = self.retriever.score = None  # $0: no embed, no rerank
         self.client = self.retriever.client
         self.chunks = self.retriever.chunks

@@ -14,12 +14,18 @@ full-SPLIT.jsonl.
 `check` compares the rankings with the experiment's cached ones (E15, E16), which embedded the
 questions in one batch instead of one at a time.
 
+With `[retrieval] rewrite` on (D34), Claude Haiku first writes two or three extra queries
+(rewrite.py); the question and each query go through BM25 and k-NN, and plain RRF fuses all the
+lists. `rerank_depth` sets how many fused chunks the reranker reads (300 since D34, 100 before).
+A run with either setting changed writes to its own file (`run_file`), so E37's runs stay.
+
 `search(question, user=...)` searches only what that user may read (acl.py, D33 proposed): both
 searches are filtered before ranking, so the reranker and the answering model never see a
 forbidden chunk. With no user, the indices and request bodies are exactly the evaluated ones.
 """
 
 import argparse
+import asyncio
 import json
 import time
 from collections.abc import Mapping, Sequence
@@ -50,15 +56,28 @@ class Retrieved(BaseModel):
     chunk_ids: list[str]  # reranked top 100, then the rest of the fused top 300
     latency_ms: dict[str, float]
     rerank_tokens: int = 0
+    queries: list[str] = []  # the rewrite's extra queries (D34)
+    rewrite_error: str = ""  # set when the rewrite failed and the question was searched alone
 
 
 class Retriever:
     """Holds the clients, chunks and headers, so each question costs only its searches."""
 
-    def __init__(self, corpus: str = "subset") -> None:
+    def __init__(
+        self, corpus: str = "subset", rewrite: bool | None = None, depth: int | None = None
+    ) -> None:
         from dotenv import load_dotenv
 
         load_dotenv(ROOT / ".env")
+        settings = load_config().retrieval
+        self.rewrite = settings.rewrite if rewrite is None else rewrite
+        self.depth = depth or settings.rerank_depth
+        self.rewriter = None
+        if self.rewrite:
+            from enterprise_qa.rewrite import Rewriter
+
+            self.rewriter = Rewriter()
+        self.last_rewrite: tuple[list[str], str] = ([], "")  # (queries, error) of the last search
         self.client = connect()
         if corpus == "full":
             from enterprise_qa import full_corpus
@@ -128,14 +147,31 @@ class Retriever:
         scope = self.scope(user)
         if scope is not None:
             lap("acl")
-        vector = encode_queries(self.model, self.encoder, [question])[0]
+        queries, error = [], ""
+        if self.rewriter is not None:
+            queries, _, error = self.rewriter(question)
+            lap("rewrite")
+        self.last_rewrite = (queries, error)
+        texts = [question, *queries]
+        vectors = encode_queries(self.model, self.encoder, texts)
         lap("embed")
-        fused = self.ranked(question, vector, scope, lap)
-        texts = [with_header(self.chunks[i], self.heads) for i in fused[:DEPTH_RERANK]]
-        order = reorder(fused, self.score(question, texts), DEPTH_RERANK)
+        if not queries:
+            fused = self.ranked(question, vectors[0], scope, lap)
+        else:
+            bodies = [self.bodies(t, v, scope) for t, v in zip(texts, vectors, strict=True)]
+            lists = [self._hits(keyword, body) for keyword, body, _ in bodies]
+            lap("bm25")
+            lists += [self._hits(self.vector, dense) for _, _, dense in bodies]
+            lap("knn")
+            fused = checked(fuse(lists)[:DEPTH], scope, self.chunks)
+        heads = [with_header(self.chunks[i], self.heads) for i in fused[: self.depth]]
+        order = reorder(fused, self.score(question, heads), self.depth)
         lap("rerank")
         ms["total"] = lap.total()
         return order, ms, getattr(self.score, "last_tokens", 0)
+
+    def _hits(self, index: str, body: dict) -> list[str]:
+        return [h["_id"] for h in self.client.search(index=index, body=body)["hits"]["hits"]]
 
 
 class Stopwatch:
@@ -175,6 +211,12 @@ class AsyncRetriever:
         self.keyword, self.vector = base.keyword, base.vector
         self.encoder, self.scorer = base.encoder, base.score
         self.scope, self.bodies = base.scope, base.bodies  # permissions are shared with `base`
+        self.depth = base.depth
+        self.rewriter = None  # fakes.py sets it to None: no recorded rewrite times to replay
+        if base.rewrite:
+            from enterprise_qa.rewrite import AsyncRewriter
+
+            self.rewriter = AsyncRewriter()
         self.opensearch = httpx.AsyncClient(base_url=load_config().bm25.url, timeout=120)
         auth = {"Authorization": base.score.client.headers["Authorization"]}
         self.voyage = httpx.AsyncClient(headers=auth, timeout=60)
@@ -184,6 +226,15 @@ class AsyncRetriever:
 
     async def rerank(self, question: str, texts: Sequence[str]) -> list[float]:
         return await self.scorer.ascore(question, texts, self.voyage)
+
+    async def _searched(self, text: str, scope: Scope | None) -> tuple[list[str], list[str]]:
+        """BM25 and k-NN ids for one query, the two searches at once."""
+        vector = await self.embed(text)
+        keyword, body, dense_body = self.bodies(text, vector, scope)
+        bm25, dense = await asyncio.gather(
+            self._ids(keyword, body), self._ids(self.vector, dense_body)
+        )
+        return bm25, dense
 
     async def _ids(self, index: str, body: dict) -> list[str]:
         response = await self.opensearch.post(f"/{index}/_search", json=body)
@@ -198,16 +249,28 @@ class AsyncRetriever:
         scope = self.scope(user)
         if scope is not None:
             lap("acl")
-        vector = await self.embed(question)
-        lap("embed")
-        keyword, body, dense_body = self.bodies(question, vector, scope)
-        bm25 = await self._ids(keyword, body)
-        lap("bm25")
-        dense = await self._ids(self.vector, dense_body)
-        lap("knn")
-        fused = checked(fuse([bm25, dense])[:DEPTH], scope, self.chunks)
-        texts = [with_header(self.chunks[i], self.heads) for i in fused[:DEPTH_RERANK]]
-        order = reorder(fused, await self.rerank(question, texts), DEPTH_RERANK)
+        if self.rewriter is None:
+            vector = await self.embed(question)
+            lap("embed")
+            keyword, body, dense_body = self.bodies(question, vector, scope)
+            bm25 = await self._ids(keyword, body)
+            lap("bm25")
+            dense = await self._ids(self.vector, dense_body)
+            lap("knn")
+            lists = [bm25, dense]
+        else:
+            # the question's own searches run while Haiku writes the extra queries
+            own, (queries, rewrite_ms, _) = await asyncio.gather(
+                self._searched(question, scope), self.rewriter(question)
+            )
+            ms["rewrite"] = rewrite_ms
+            lap("question")
+            more = await asyncio.gather(*(self._searched(q, scope) for q in queries))
+            lap("queries")
+            lists = [*own, *(lst for pair in more for lst in pair)]
+        fused = checked(fuse(lists)[:DEPTH], scope, self.chunks)
+        texts = [with_header(self.chunks[i], self.heads) for i in fused[: self.depth]]
+        order = reorder(fused, await self.rerank(question, texts), self.depth)
         lap("rerank")
         ms["total"] = lap.total()
         return order, ms, getattr(self.scorer, "last_tokens", 0)
@@ -223,12 +286,18 @@ def split_all(split: str) -> list[Question]:
     return [q for q in load_questions() if q.question_id in ids]
 
 
-def run_file(split: str, corpus: str = "subset") -> Path:
-    return cache() / (f"full-{split}.jsonl" if corpus == "full" else f"{split}.jsonl")
+def stack_tag(rewrite: bool, depth: int) -> str:
+    """'' for the stack before D34, so earlier runs keep their file names."""
+    return ("-rewrite" if rewrite else "") + (f"-rerank{depth}" if depth != DEPTH_RERANK else "")
 
 
-def load(split: str, corpus: str = "subset") -> dict[str, Retrieved]:
-    path = run_file(split, corpus)
+def run_file(split: str, corpus: str = "subset", tag: str = "") -> Path:
+    name = f"full-{split}" if corpus == "full" else split
+    return cache() / f"{name}{tag}.jsonl"
+
+
+def load(split: str, corpus: str = "subset", tag: str = "") -> dict[str, Retrieved]:
+    path = run_file(split, corpus, tag)
     if not path.exists():
         return {}
     rows = (Retrieved.model_validate_json(line) for line in path.read_text().splitlines())
@@ -236,21 +305,25 @@ def load(split: str, corpus: str = "subset") -> dict[str, Retrieved]:
 
 
 def run(split: str, corpus: str = "subset") -> None:
+    """Every question of `split` with the configured stack, into that stack's own file."""
+    settings = load_config().retrieval
+    tag = stack_tag(settings.rewrite, settings.rerank_depth)
     questions = split_all(split)
-    done = load(split, corpus)
+    done = load(split, corpus, tag)
     todo = [q for q in questions if q.question_id not in done]
     if not todo:
         print(f"{split}: all {len(questions)} questions already retrieved")
         return
     retriever = Retriever(corpus)
     retriever.search(todo[0].question)  # warm-up, untimed
-    path = run_file(split, corpus)
+    path = run_file(split, corpus, tag)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as out:
         for i, q in enumerate(todo, start=1):
             ids, ms, tokens = retriever.search(q.question)
-            row = Retrieved(question_id=q.question_id, chunk_ids=ids, latency_ms=ms)
-            row.rerank_tokens = tokens
+            queries, error = retriever.last_rewrite
+            row = Retrieved(question_id=q.question_id, chunk_ids=ids, latency_ms=ms,
+                            rerank_tokens=tokens, queries=queries, rewrite_error=error)  # fmt: skip
             out.write(row.model_dump_json() + "\n")
             out.flush()
             if i % 50 == 0:

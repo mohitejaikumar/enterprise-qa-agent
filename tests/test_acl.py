@@ -310,6 +310,7 @@ def test_async_search_filters_the_same_way(real):
     fast.keyword, fast.vector = retriever.keyword, retriever.vector
     fast.scope, fast.bodies = retriever.scope, retriever.bodies
     fast.scorer = None
+    fast.rewriter, fast.depth = None, 100  # the stack before D34: one query, top 100 reranked
     import httpx
 
     chunk_id = next(c for c, ch in retriever.chunks.items() if EVERYONE not in a.docs[ch.doc_id])

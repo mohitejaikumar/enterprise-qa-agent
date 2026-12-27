@@ -207,6 +207,7 @@ async def load_pipeline(seed: int = 0, scale: float = 1.0):
     dims = next(iter(mapping.values()))["mappings"]["properties"]["embedding"]["dimension"]
     retriever = AsyncRetriever(base)
     retriever.embed, retriever.rerank = FakeEncoder(draw, dims), FakeReranker(draw)
+    retriever.rewriter = None  # no recorded rewrite times (D34) to replay: the question alone
     config = load_config()
     settings = config.answering
     ledger = Ledger(config.paths.cache / "fake" / "spend.jsonl", {"anthropic": 1e9})

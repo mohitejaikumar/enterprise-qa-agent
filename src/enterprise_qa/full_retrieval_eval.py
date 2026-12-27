@@ -30,27 +30,10 @@ from enterprise_qa.config import load_config
 from enterprise_qa.meta_eval import DEPTH_RERANK, with_header
 from enterprise_qa.rerank_eval import reorder
 from enterprise_qa.retrieve import Retrieved, cache, load, split_all
+from enterprise_qa.rewrite import MAX_QUERIES, parse_queries  # noqa: F401 - used by tests
+from enterprise_qa.rewrite import request as rewrite_request
 
 SPLIT = "dev"  # never the test split: these runs choose
-MAX_QUERIES = 3
-
-REWRITE_PROMPT = """\
-You turn a question about one company's internal documents (Slack, Gmail, Linear, Jira, GitHub,
-Confluence, Google Drive, HubSpot and call transcripts) into search queries for a keyword and
-vector search. Write two or three queries:
-- one that asks for the same thing in the words a document about it would likely use: the
-  technical terms, tool names and phrasing of an engineer, salesperson or support agent;
-- if the question asks for several things, one query for each part.
-Keep every name, id, number, date, product and customer exactly as written. Each query is under
-25 words. Do not answer the question.
-"""
-
-REWRITE_SCHEMA = {
-    "type": "object",
-    "properties": {"queries": {"type": "array", "items": {"type": "string"}}},
-    "required": ["queries"],
-    "additionalProperties": False,
-}
 
 
 class Rewrite(BaseModel):
@@ -94,24 +77,6 @@ def read_rows[R: BaseModel](path: Path, schema: type[R]) -> dict[str, R]:
     return {r.question_id: r for r in rows}  # type: ignore[attr-defined]
 
 
-def rewrite_request(question: str, model: str, effort: str) -> dict[str, Any]:
-    from enterprise_qa.citing import schema_request
-
-    return schema_request(model, effort, REWRITE_PROMPT, REWRITE_SCHEMA, question, 1_000)
-
-
-def parse_queries(reply: str, question: str) -> list[str]:
-    """Up to MAX_QUERIES distinct queries, without blanks or a copy of the question."""
-    seen = {question.strip().lower()}
-    out = []
-    for q in json.loads(reply)["queries"]:
-        text = " ".join(str(q).split())
-        if text and text.lower() not in seen:
-            seen.add(text.lower())
-            out.append(text)
-    return out[:MAX_QUERIES]
-
-
 def rerank_rows(
     runs: Mapping[str, Retrieved], retriever, depth: int, questions: Sequence[Any], path: Path
 ) -> None:
@@ -146,7 +111,7 @@ def depth_run(depth: int, base: str = "served") -> Path:
         raise SystemExit(f"no cached {base} run for the full corpus, dev")
     path = depth_path(depth, base)
     questions = [q for q in split_all(SPLIT) if q.gold_doc_ids]
-    rerank_rows(runs, Retriever("full"), depth, questions, path)
+    rerank_rows(runs, Retriever("full", rewrite=False), depth, questions, path)
     return path
 
 
@@ -211,7 +176,7 @@ def rewrite_run(dry_run: bool, weighted: bool = False) -> Path | None:
         return None
     if failed := [q.question_id for q in questions if rewrites[q.question_id].error]:
         raise SystemExit(f"{len(failed)} rewrites failed, rerun to retry: {failed[:5]}")
-    r = Retriever("full")
+    r = Retriever("full", rewrite=False)
     path = rewrite_path(weighted)
     done = read_rows(path, Retrieved)
     with path.open("a") as out:
