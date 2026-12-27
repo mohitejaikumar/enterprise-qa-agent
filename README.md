@@ -168,6 +168,8 @@ flowchart LR
 
 The async server scaled linearly to 16.3 questions/s at 160 users (E34). The first limit with the real APIs is Anthropic's 10M input tokens a minute: about 5.2 questions/s sustained, at 32.2K input tokens per question. Cost is $0.0042 per question (E32). The capacity estimate for 10,000 users and what would fix each limit are in `docs/capacity-and-scale.md`.
 
+**Permissions (D33, E36, E48).** A request may name a user, and then both searches are filtered by a per-document ACL *before* ranking, so the reranker and the answering model never see a chunk that user cannot open; a second check after fusion fails closed, and the document endpoint returns 404 for a forbidden document. The benchmark ships no permissions, so the ACLs are synthetic, derived from channels, mailboxes, projects and drives. On 846 dev (question, user) pairs and 294 attacks: 0 leaks. Filtering after the search instead left a one-group guest with nothing at all in 60% of pairs. Filtered k-NN runs at ef_search 1600, and exactly below 20,000 permitted chunks: recall@300 against exact search 0.97 / 0.95 / 1.00 for broad, typical and one-group users. With no user, retrieval is unchanged. The ACL covers the 50K subset the app serves, not the full corpus. Details in `docs/permissions.md`.
+
 ## What we learned so far
 
 - **Search is the bottleneck, until the corpus is full of lookalikes.** On the subset, with every needed document in the top 5, 97% of answers are right; with none, 2%. On all 512K documents half the remaining errors had the answer in the context, and a larger answering model fixed only a few of them (E43, E45).

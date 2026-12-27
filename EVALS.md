@@ -1652,3 +1652,28 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - False accept, `qst_0216`: the judge accepts a provisional cadence beside the requested rhythm; the owner does not.
 - Agreed wrong, `qst_0430` (conflicting_info): concludes Hosted BYOK is not supported, against the gold answer.
 - Agreed wrong, `qst_0403` (constrained): right cadence and TTL, but says the sources do not settle the resume format.
+
+### E48. Permissions switched on: filtered k-NN at ef_search 1600, exact below 20,000 chunks (2026-12-27, `ace0fbb`, `acl_eval`, dev only)
+
+- **Question:** D33's recommendation raises ef_search for filtered k-NN from 400 to 1600 (E36's `ef` run). Does that hold for every user once it is the Retriever's own setting, and do leaks stay at 0?
+- **Config:** E36's 846 (question, user) pairs and 294 attacks, unchanged ACL (`776cc56ab6fc`), the subset's indices. Filtered k-NN at `[acl] filtered_ef_search = 1600`; unfiltered k-NN stays at 400. Two runs: (a) ef 1600 alone; (b) ef 1600 and `index.knn.advanced.filtered_exact_search_threshold = 20000` on the vector index (`[acl] exact_below`, set by `acl index`), so a scope of fewer than 20,000 permitted chunks is searched exactly. The vector index has one segment, so the per-segment threshold counts the whole scope. E36's files are in `data/cache/acl/e36-ef400/`, the two reports in `data/cache/acl/e48-*.txt`.
+- **Cost:** $0. No paid API.
+- **Default path unchanged:** with no user, 282 of 282 fused rankings equal E15's.
+- **Leaks:** 0 in 846 pairs and 294 attacks, in both runs. An unknown user is refused.
+- **Results** (filtered k-NN recall@300 against exact search over the permitted chunks):
+
+  | user | permitted chunks (median) | E36: ef 400 | (a) ef 1600 | (b) ef 1600 + exact below 20K | pairs under 0.8, E36 → (b) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | asker (282) | 64,703 | 0.864 | 0.972 | 0.972 | 62 → 8 |
+  | colleague (282) | 58,172 | 0.837 | 0.948 | 0.948 | 91 → 22 |
+  | guest (282) | 237 | 0.993 | **0.979** | **1.000** | 6 → 0 |
+
+  Recall@10: asker 0.990 → 0.998, colleague 0.977 → 0.995, guest 0.999 → 1.000. Gold-document recall@10 for colleagues who may read it: 0.933 → 0.950 (139 pairs); askers 0.921 → 0.920.
+- **Latency** (each query alone, P50 / P95 / P99 ms, run b): k-NN unfiltered 10 / 25 / 111, filtered by id list 79 / 143 / 385; BM25 with `terms acl` 16 / 32 / 55. E36 measured 14 and 97 ms at P50 for the same two k-NN queries on another day, so ef 1600 adds no visible time; the id list still costs about +70 ms.
+- **Takeaway:** the wider beam fixes broad users (pairs under 0.8: 153 → 30) and, alone, hurt narrow ones. At ef 400, a guest with 1-4% of the chunks got fewer than 300 hits from the graph walk, and OpenSearch's faiss filter then searched exactly (its documented fallback when fewer than k come back). At ef 1600 the walk found 300, approximate ones: 22 guests fell from 1.0 to 0.55-0.96. The exact threshold makes that case explicit instead of accidental. Guest scopes reach at most 9,963 chunks and asker/colleague scopes start at 54,740, so 20,000 sits in the gap.
+- **Failure and edge examples:**
+  1. `qst_0167`, guest (3.2% of chunks): recall@300 1.0 at ef 400 (exact by fallback), 0.55 at ef 1600 alone, 1.0 with the threshold.
+  2. `qst_0092`, guest (1.6%): 1.0 → 0.65 → 1.0, the same pattern.
+  3. `qst_0264`, colleague `tommy---network-ops`: E36's worst at ef 400 (0.28); 0.73 now, recall@10 0.5 → 1.0.
+  4. `qst_0427`, colleague `atlasops` (31% of chunks): 1.0 at ef 400, 0.32 now. The 400-wide walk fell short and was searched exactly; the 1600-wide walk does not fall short. One of 28 colleague pairs that lost recall, against 251 that gained.
+  5. `qst_0003`, guest of `group:slack/postmortems`: post-filtering still returns nothing; pre-filtering returns 300 chunks, all exact.

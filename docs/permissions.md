@@ -1,13 +1,13 @@
 # Permissions: who may read what, applied at retrieval time
 
-**Status:** built and measured, but switched off for now (owner, 2026-12-26): `enabled = false` under `[acl]` in `config.toml`. A request that names a user is refused until it is switched on.
+**Status:** chosen and switched on (owner, 2026-12-27, D33): `enabled = true` under `[acl]` in `config.toml`. Filtered k-NN runs at ef_search 1600 and exactly below 20,000 permitted chunks (E48). It covers the 50K subset, the corpus the app serves; the full corpus has no ACL (section 6).
 
 **In short:**
 - In a real company, search must never show someone a Slack thread, email or page they cannot open. In a RAG system that covers more than the result list: the reranker, the answering model, the quotes and the "open document" link all count.
 - We filter **inside** both searches (BM25 and k-NN), **before** ranking, with one ACL per document that its chunks inherit. The reranker and the answering model only ever get permitted chunks. A second check after fusion fails closed.
 - Measured for $0 on the dev questions (E36): **0 leaks** in 846 (question, user) pairs and 294 adversarial searches. Post-filtering instead (search everything, then drop what the user cannot read) left a one-group guest with **nothing at all in 60% of pairs**, and a typical colleague with 169 of 300 chunks.
 - With no user, retrieval is unchanged: the same indices and the same request bodies, checked against E15's cached rankings (282 of 282 identical).
-- This is a **recommendation** (D33, proposed). The owner has not chosen yet.
+- The owner chose this design (D33, option B with E) and switched it on. E48 re-measured it with the filtered-search settings: recall@300 against exact search 0.972 (asker), 0.948 (colleague), 1.000 (guest), 0 leaks.
 
 The benchmark ships no permissions, so the ACLs here are synthetic: derived from each document's channel, mailbox, project, space, repo or drive. The design and the measurements are real. The people and groups are approximations (section 6).
 
@@ -114,9 +114,24 @@ The 200 targets came from Gmail (99), private Slack (44), shared drives (18), Li
 **What the numbers say:**
 - **Pre-filtering never runs dry; post-filtering does, exactly for the people with narrow access.** A guest on one project got no chunks at all in 60% of pairs after post-filtering, and fewer than 10 k-NN chunks in 93%, although they could read up to 300 matching chunks. Pre-filtering found the guest's own best matches with recall 0.993 at depth 300, because OpenSearch searches a small permitted set exactly.
 - **For broad users, post-filtering hurts less than expected at the document level.** Gold recall@100 was the same (0.975 against 0.974, 0.961 against 0.961), because the gold document usually ranks high in both lists. But the reranker gets fewer candidates: under 100 in 12-28% of pairs, and the k-NN list keeps only 34-47% of the true top 300.
-- **A filter costs HNSW recall at depth unless ef_search grows.** With 70% of chunks forbidden, the 400-candidate beam holds about 110 permitted ones, so filtered recall@300 fell from 0.954 (unfiltered) to 0.837-0.864. ef_search 1600 restores 0.948-0.972. Recall@10 barely moves (0.977-0.990). This is a proposed setting for filtered queries, not yet applied (D33).
+- **A filter costs HNSW recall at depth unless ef_search grows.** With 70% of chunks forbidden, the 400-candidate beam holds about 110 permitted ones, so filtered recall@300 fell from 0.954 (unfiltered) to 0.837-0.864. ef_search 1600 restores 0.948-0.972. Recall@10 barely moves (0.977-0.990). Applied in E48: filtered queries now use 1600, and scopes under 20,000 chunks are searched exactly, because ef 1600 alone stopped the exact fallback that had protected them (below).
 - **The field filter is free; the id list is not.** On BM25, `terms acl` cost nothing measurable (29 against 30 ms P50). The same chunks as an id list cost +95 ms, about the overhead the k-NN id filter shows (14 → 97 ms). So with an `acl` field on the vector index, filtered k-NN should cost about what unfiltered k-NN does plus the exact-search cases. That is expected, not measured here.
 - **The attacks show the filter, not luck, keeps text hidden.** Unfiltered, every attacking question ranked its private target first (200 of 200). Filtered, it never appeared, while the same question from an insider still found it first (50 of 50).
+
+## 4b. Switched on (E48, dev only, $0)
+
+| user | E36: ef 400 | ef 1600 alone | ef 1600 + exact below 20,000 |
+| --- | ---: | ---: | ---: |
+| asker | 0.864 | 0.972 | 0.972 |
+| colleague | 0.837 | 0.948 | 0.948 |
+| guest | 0.993 | 0.979 | 1.000 |
+
+Filtered k-NN recall@300 against exact search, the same 846 pairs; 0 leaks in every run.
+
+- **The wider beam helped broad users and hurt narrow ones.** OpenSearch's faiss filter searches exactly when the graph walk returns fewer than k hits. At ef 400 a guest with 1-4% of the chunks fell short of 300, so it got exact results by accident. At ef 1600 the walk found 300 approximate ones: `qst_0167`'s guest went from 1.0 to 0.55.
+- **So the small case is explicit now.** `knn.advanced.filtered_exact_search_threshold = 20000` on the vector index (dynamic, per segment; this index has one segment) sends every scope under 20,000 permitted chunks to exact search. Guest scopes reach 9,963 chunks at most and broad ones start at 54,740, so the value sits in the gap. `acl index` sets it; the Retriever refuses to load permissions if the index disagrees with `[acl] exact_below`.
+- **Not every broad pair gained.** 28 of 282 colleague pairs lost recall: a 400-wide walk that fell short had been searched exactly, and the 1600-wide one does not fall short (`qst_0427`, 1.0 → 0.32). 251 gained.
+- **Time:** filtered k-NN 79 ms at P50 with the id list, unfiltered 10 ms, the same gap as in E36. ef 1600 added nothing visible.
 
 ## 5. Edge cases seen
 

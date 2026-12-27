@@ -344,7 +344,7 @@ Gates A-G are open until eval numbers exist.
   - D13's public demo and its daily cap are not built.
   - The UI was rebuilt as a local chat app instead (Minor).
 
-## D33. Permissions: filter both searches by an ACL before ranking (2026-12-26; **proposed, pending the owner**)
+## D33. Permissions: filter both searches by an ACL before ranking (2026-12-26; chosen 2026-12-27)
 - **Question:** How should per-user permissions change retrieval, so that no user sees, and no model reads, a chunk that user may not open? This answers the brief's "how would ACLs change the retrieval design in a real company?", and it decides which chunks reach Voyage and Anthropic.
 - **Options:**
 
@@ -380,6 +380,9 @@ Gates A-G are open until eval numbers exist.
 - **Interview questions:** `docs/permissions.md`, section 7.
 
 - **Switched off for now (owner, 2026-12-26):** `enabled = false` under `[acl]` in `config.toml`. The code, the side index and the tests stay; the server and the CLI refuse a request that names a user until it is switched on.
+- **Choice (owner, 2026-12-27):** B with E, as recommended, switched on: `enabled = true`. Filtered k-NN runs at `filtered_ef_search = 1600`; unfiltered queries keep 400, so no evaluated number moves.
+- **Added in E48:** ef 1600 alone made narrow scopes worse. At 400 their graph walk returned fewer than 300 hits and OpenSearch fell back to exact search; at 1600 it returned 300 approximate ones (22 guests fell to 0.55-0.96 recall@300). So scopes under `exact_below = 20,000` permitted chunks are searched exactly, through the vector index's `knn.advanced.filtered_exact_search_threshold`, set by `acl index` and checked when the Retriever loads permissions. Result: recall@300 asker 0.864 → 0.972, colleague 0.837 → 0.948, guest 1.000; 0 leaks.
+- **Scope:** the ACL covers the 50K subset, which is the corpus the app serves (`Retriever()` default). The full corpus has no ACL, side index or `acl` field; extending it means `acl build` over 512K documents, a 2.6 GB BM25 side index, and an id-list filter over 2.1M chunks or a 12.5 GB vector copy that does not fit next to the current one. Not done.
 
 ## D34. Retrieval on the full corpus: query rewriting and rerank depth 300 (2026-12-27)
 - **Question:** On all 512K documents, most lost gold documents never reach the reranker (E37: on dev, 63 of 454 are outside the fused top 300 and 28 sit in places 101-300). What should the served stack add, given that each fix costs latency?
@@ -429,7 +432,7 @@ Gates A-G are open until eval numbers exist.
 - **Consequences:** README Known limits; the test numbers stay those of E42.
 
 ## Open
-- Permissions: built and measured (E36); the design is D33, proposed and pending the owner.
+- Permissions on the full corpus (D33, Scope): the ACL covers the subset only.
 
 ## Facts checked
 - The paper's BM25 and vector baselines index title + content fields only, not metadata (`index_document_bm25.py`, `index_document_vectors.py`). Its shell agent searched the original JSON files, so it could see metadata.

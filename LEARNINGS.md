@@ -168,26 +168,29 @@ What surprised us, what went wrong, and what we gave up for what. Decisions with
 ## Permissions
 
 ### 51. Filter by permission before ranking, not after
-- Filtering the top results after the search left a one-group guest with no chunks at all in 60% of pairs (E36). Filtering inside both searches kept every matching chunk, but filtered HNSW found fewer true neighbours at depth (0.954 → 0.837-0.864) unless `ef` was raised to 1,600. Broad users barely noticed either way, so test with the narrowest user (D33, proposed).
+- Filtering the top results after the search left a one-group guest with no chunks at all in 60% of pairs (E36). Filtering inside both searches kept every matching chunk, but filtered HNSW found fewer true neighbours at depth (0.954 → 0.837-0.864) unless `ef` was raised to 1,600. Broad users barely noticed either way, so test with the narrowest user (D33).
+
+### 52. A fix can remove a protection you did not know you had
+- Raising filtered k-NN's beam from 400 to 1,600 lifted broad users' recall@300 from 0.84-0.86 to 0.95-0.97, and lowered narrow guests' from 0.993 to 0.979 (E48). At 400 their walk returned fewer than 300 hits, so OpenSearch quietly searched exactly; at 1,600 it no longer fell short. Measure every kind of user after a change, and turn an accidental fallback into an explicit rule: exact search under 20,000 permitted chunks.
 
 ## The full corpus
 
-### 52. The subset's winner still won on all 512K documents, by less
+### 53. The subset's winner still won on all 512K documents, by less
 - The same stack lost 12-13 points of recall@10 on the full corpus, mostly before the reranker: gold documents outside the fused top 300 rose from 24 to 63 of 454 on dev (E37). It still beat Phase 0's BM25 on the same corpus by 12 points on test, and the correctness gain from search (+8.5) matched the earlier projection (+7.5). Choosing on a subset worked; reporting from it did not.
 
-### 53. Two fixes for different misses add up
+### 54. Two fixes for different misses add up
 - Reranking 300 chunks instead of 100 lifts gold documents already ranked 101-300 (+4.4 recall@10). Query rewriting brings new ones into the 300 (+2.2). Together: +6.5, and semantic questions 0.613 → 0.813 (E38, E40). Giving the question half the fusion vote did not help. Find out where the gold documents are lost first, then pick the fix for that place.
 
-### 54. Check the cheapest upstream number before paying for the rest
+### 55. Check the cheapest upstream number before paying for the rest
 - HyDE's made-up passage found fewer gold documents than the question itself (top 10: 0.518 against 0.592), and it changed the fused top 300 for 4 questions out of 282 (E44). That free check stopped the idea at $0.16, before any rerank or judge run. A passage invented about a fictional company uses generic names and lands among same-topic documents.
 
-### 55. Read the wrong answers before buying a bigger model
+### 56. Read the wrong answers before buying a bigger model
 - In 39 of 80 wrong dev answers the answer's words were in the context; about 20 hedged although a block stated the answer (E43). Claude Sonnet 5.6 cost 19 times as much and moved that 39 only to 33, with correctness +1.8 inside the noise (E45). Adding metadata to the blocks did nothing either (E39). The habit came from the prompt, not the model's size.
 
-### 56. The caution that costs correctness is the caution that stops wrong answers
+### 57. The caution that costs correctness is the caution that stops wrong answers
 - A rule to commit to what a block states raised correctness 3.2 points (lower bound 0) but turned partial answers into confident ones when the evidence was hidden: 64 wrong full answers against 40 and 51 for two runs of the plain prompt (E46). One prompt cannot tell "the evidence is there" from "the evidence is missing". Writing the pass rule before the run kept a +3.2 from being adopted.
 
-### 57. Check the judge on the answers the system gives now
+### 58. Check the judge on the answers the system gives now
 - On baseline answers the judge matched the owner 27 of 30 times; on the final system's hedged answers, 24 of 30 (κ 0.61). It failed 5 answers that gave the gold fact and added a caveat (E47). That moves correctness by under a point, but 3 of the commit rule's 16 gains were these false rejects, not fixes. A judge calibrated on old answers can drift when the answers change.
 
 ## Cost and working method
