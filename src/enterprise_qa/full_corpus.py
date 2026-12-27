@@ -404,6 +404,28 @@ def knn_snapshot(name: str) -> Path:
     return out
 
 
+def knn_exact() -> Path:
+    """Exact top 300 per dev question over all 2.1M chunk vectors (numpy, $0): the ground
+    truth that says which of two k-NN snapshots finds more of the true neighbours."""
+    import json
+
+    from enterprise_qa.acl_eval import blockwise_scores, top_k
+    from enterprise_qa.chunk_eval import DEPTH
+    from enterprise_qa.stack_eval import question_vectors, split_questions
+
+    ids = [c.chunk_id for c in load_chunks(FULL)]
+    matrix = np.load(vectors_path(load_config().embedding.model), mmap_mode="r")
+    questions = split_questions("dev")
+    vectors = question_vectors("dev", questions)
+    out = knn_path("exact")
+    with out.open("w") as f:
+        for q, v in zip(questions, vectors, strict=True):
+            best = top_k(blockwise_scores(matrix, v), ids, None, DEPTH)
+            f.write(json.dumps({"question_id": q.question_id, "ids": best}) + "\n")
+    print(f"wrote {out}")
+    return out
+
+
 def knn_compare(before: str, after: str) -> dict:
     """Overlap of two snapshots' top 10 and top 300, per question."""
     import json
@@ -443,11 +465,14 @@ def main() -> None:
     wrong.add_argument("judged", type=Path)
     snap = commands.add_parser("knn-snapshot", help="unfiltered k-NN top 300 on dev ($0)")
     snap.add_argument("name")
+    commands.add_parser("knn-exact", help="exact top 300 on dev, the ground truth ($0)")
     compare = commands.add_parser("knn-compare", help="overlap of two k-NN snapshots")
     compare.add_argument("before")
     compare.add_argument("after")
     args = cli.parse_args()
-    if args.command == "knn-snapshot":
+    if args.command == "knn-exact":
+        knn_exact()
+    elif args.command == "knn-snapshot":
         knn_snapshot(args.name)
     elif args.command == "knn-compare":
         knn_compare(args.before, args.after)
