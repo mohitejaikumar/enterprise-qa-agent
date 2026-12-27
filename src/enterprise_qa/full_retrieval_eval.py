@@ -63,16 +63,28 @@ class Rewrite(BaseModel):
     error: str = ""
 
 
-def depth_path(depth: int) -> Path:
-    return cache() / f"full-{SPLIT}-rerank{depth}.jsonl"
+BASES = ("served", "rewrite", "rewrite-weighted")
+
+
+def depth_path(depth: int, base: str = "served") -> Path:
+    middle = "" if base == "served" else f"-{base}"
+    return cache() / f"full-{SPLIT}{middle}-rerank{depth}.jsonl"
 
 
 def rewrites_path() -> Path:
     return cache() / f"full-{SPLIT}-rewrites.jsonl"
 
 
-def rewrite_path() -> Path:
-    return cache() / f"full-{SPLIT}-rewrite.jsonl"
+def rewrite_path(weighted: bool = False) -> Path:
+    return cache() / f"full-{SPLIT}-rewrite{'-weighted' if weighted else ''}.jsonl"
+
+
+def fused_lists(lists: Sequence[Sequence[str]], rewrites: int, weighted: bool) -> list[str]:
+    """RRF over the question's two lists (first) and two per rewrite. Weighted, the question's
+    lists count once per rewrite, so the question holds half the vote."""
+    if weighted and rewrites:
+        lists = [*list(lists[:2]) * rewrites, *lists[2:]]
+    return fuse(lists)[:DEPTH]
 
 
 def read_rows[R: BaseModel](path: Path, schema: type[R]) -> dict[str, R]:
@@ -121,14 +133,20 @@ def rerank_rows(
                 print(f"{n}/{len(questions)}", flush=True)
 
 
-def depth_run(depth: int) -> Path:
+def depth_run(depth: int, base: str = "served") -> Path:
+    """Rerank the top `depth` of a cached run's fused list. Only questions with gold documents,
+    since nothing else is scored here and every token is paid (E40)."""
     from enterprise_qa.retrieve import Retriever
 
-    runs = load(SPLIT, "full")
+    if base == "served":
+        runs = load(SPLIT, "full")
+    else:
+        runs = read_rows(rewrite_path(base == "rewrite-weighted"), Retrieved)
     if not runs:
-        raise SystemExit("no full-corpus dev run: `retrieve run --split dev --corpus full`")
-    path = depth_path(depth)
-    rerank_rows(runs, Retriever("full"), depth, split_all(SPLIT), path)
+        raise SystemExit(f"no cached {base} run for the full corpus, dev")
+    path = depth_path(depth, base)
+    questions = [q for q in split_all(SPLIT) if q.gold_doc_ids]
+    rerank_rows(runs, Retriever("full"), depth, questions, path)
     return path
 
 
@@ -182,7 +200,7 @@ def call_rewrites(dry_run: bool, workers: int = 6) -> dict[str, Rewrite]:
     return rows
 
 
-def rewrite_run(dry_run: bool) -> Path | None:
+def rewrite_run(dry_run: bool, weighted: bool = False) -> Path | None:
     from enterprise_qa.embed_eval import encode_queries
     from enterprise_qa.retrieve import Retriever, Stopwatch
 
@@ -194,7 +212,7 @@ def rewrite_run(dry_run: bool) -> Path | None:
     if failed := [q.question_id for q in questions if rewrites[q.question_id].error]:
         raise SystemExit(f"{len(failed)} rewrites failed, rerun to retry: {failed[:5]}")
     r = Retriever("full")
-    path = rewrite_path()
+    path = rewrite_path(weighted)
     done = read_rows(path, Retrieved)
     with path.open("a") as out:
         for n, q in enumerate(questions, start=1):
@@ -214,7 +232,7 @@ def rewrite_run(dry_run: bool) -> Path | None:
                     [h["_id"] for h in r.client.search(index=r.vector, body=dense)["hits"]["hits"]]
                 )
             lap("search")
-            fused = fuse(lists)[:DEPTH]
+            fused = fused_lists(lists, len(texts) - 1, weighted)
             heads = [with_header(r.chunks[i], r.heads) for i in fused[:DEPTH_RERANK]]
             order = reorder(fused, r.score(q.question, heads), DEPTH_RERANK)
             lap("rerank")
@@ -238,8 +256,12 @@ def report(depth: int = 300) -> dict:
 
     base = load(SPLIT, "full")
     variants = {"served stack (rerank top 100)": base}
-    for name, path in ((f"rerank top {depth}", depth_path(depth)),
-                       ("query rewriting", rewrite_path())):  # fmt: skip
+    named = [(f"rerank top {depth}", depth_path(depth)), ("query rewriting", rewrite_path()),
+             ("rewriting, question weighted", rewrite_path(True)),
+             (f"rewriting + rerank top {depth}", depth_path(depth, "rewrite")),
+             (f"rewriting, weighted + rerank top {depth}",
+              depth_path(depth, "rewrite-weighted"))]  # fmt: skip
+    for name, path in named:
         if rows := read_rows(path, Retrieved):
             variants[name] = rows
     scorer = Scorer(FULL, "whole-extras", SPLIT)
@@ -301,15 +323,17 @@ def main() -> None:
     commands = cli.add_subparsers(dest="command", required=True)
     depth = commands.add_parser("depth", help="rerank the cached fused top N")
     depth.add_argument("--depth", type=int, default=300, choices=(100, 200, 300))
+    depth.add_argument("--base", choices=BASES, default="served", help="whose fused list")
     rewrite = commands.add_parser("rewrite", help="multi-query search, then rerank top 100")
     rewrite.add_argument("--dry-run", action="store_true")
+    rewrite.add_argument("--weighted", action="store_true", help="the question holds half the vote")
     rep = commands.add_parser("report", help="paired comparison against the served stack")
     rep.add_argument("--depth", type=int, default=300)
     args = cli.parse_args()
     if args.command == "depth":
-        depth_run(args.depth)
+        depth_run(args.depth, args.base)
     elif args.command == "rewrite":
-        rewrite_run(args.dry_run)
+        rewrite_run(args.dry_run, args.weighted)
     else:
         report(args.depth)
 

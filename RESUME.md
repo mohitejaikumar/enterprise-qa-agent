@@ -6,7 +6,7 @@ Data: [EnterpriseRAG-Bench](https://arxiv.org/abs/2605.05253) (Onyx, 2026, MIT).
 
 - Built a cited question-answering system over 512K documents from nine workplace tools (EnterpriseRAG-Bench: Slack, Gmail, Jira, Confluence and others), raising held-out recall@10 from 0.71 to 0.84 and MRR from 0.61 to 0.83 (n=188) with hybrid BM25/vector search over 2.1M chunks and reranking.
 - Raised held-out answer correctness from 0.58 to 0.67 (n=200; paired 95% CI +2 to +15 points; same prompt and model) by answering from reranked chunks instead of BM25 documents; 81% of claims carry a citation, and every quote is checked word for word before it is highlighted (0.92 citation precision).
-- Validated the LLM judge against 50 planted citation errors (94% caught, up from 63% before a prompt fix) and 30 hand-labelled answers, at 1/26 the cost of the larger judge.
+- Validated the LLM judge at 1/26 the cost of a larger one: it matched my hand labels on 27 of 30 answers for correctness (κ 0.80), with no false passes, and caught 94% of 50 unseen planted citation errors (63% on an earlier set before a prompt fix).
 - Cut P99 time to first token by 29% (14.0 s to 9.9 s at 12 concurrent users), by running the sufficiency check and both answer drafts in parallel, at $0.0042 per question.
 
 ## Number sources
@@ -20,7 +20,8 @@ Data: [EnterpriseRAG-Bench](https://arxiv.org/abs/2605.05253) (Onyx, 2026, MIT).
 | 2 | Why "by": same corpus, prompt and model; the context changed, and quotes and the S2 route add no correctness on dev (D27, E28) | `EVALS.md` E28, E37; `docs/ablations.md` | dev, test |
 | 2 | Citation precision 0.924, strict: the quote must be word for word in the cited chunk | `EVALS.md` E37; `DECISIONS.md` D27 | test, full corpus |
 | 2 | 80.7% of claims (1,299/1,610) have a citation; 93.3% of cited sentence-chunk pairs have a word-for-word quote; the app highlights only those | `EVALS.md` E37 | test, full corpus |
-| 3 | 47/50 planted errors caught (84-98%); 29/46 before the fix; 50/51 hand-labelled citations agree (most labels were "supported", so this alone says little) | `EVALS.md` E2, E3, E4 | calibration sets from dev answers; an LLM planted the errors |
+| 3 | 47/50 planted errors caught (84-98%) on a fresh set written after the prompt fix; 29/46 on the first set before it; 50/51 hand-labelled citations agree (most labels were "supported", so this alone says little) | `EVALS.md` E2, E3, E4 | calibration sets from dev answers; an LLM planted the errors |
+| 3 | Correctness agrees with my labels on 27/30 (95% interval 0.74-0.97), κ 0.80; 0 false passes of 12 answers I rejected (upper 95% bound about 26%), all 3 disagreements are the judge rejecting answers I accepted; labels are on Phase 0 baseline answers only | `EVALS.md` E2; `calibration/labels.md` | 30 dev answers, BM25 baseline |
 | 3 | 1/26 cost: gpt-6-luna $0.34 vs gpt-5.4 $8.97 per 300 answers | `DECISIONS.md` D17 | – |
 | 4 | TTFT P99 14.0 s → 9.9 s at 12 users | `EVALS.md` E31 → E32; `DECISIONS.md` D30 | load test, real APIs, 50K-subset index (full-corpus retrieval adds about 0.35 s at P99, E37) |
 | 4 | $0.0042 per question | `EVALS.md` E32 | load test, real APIs |
