@@ -5,15 +5,13 @@
 Data: EnterpriseRAG-Bench (Onyx, arXiv 2605.05253): 512K docs from 9 enterprise tools; frozen held-out test split; BM25 baseline reproduces the paper's recall@10 exactly.
 
 - Engineered hybrid RAG over 2.1M chunks (BM25 + vector search on OpenSearch HNSW, RRF fusion, LLM query rewriting, reranking), raising held-out recall@10 from 0.71 to 0.87 and judged answer correctness from 0.58 to 0.71.
-- Settled design trade-offs with 49 logged evals (paired bootstrap CIs), scored by an LLM-as-a-judge calibrated to human labels (Cohen's κ 0.80) that caught 94% of planted citation errors.
-- Enforced citations via word-for-word quote verification (0.93 citation precision); a pre-answer sufficiency check cut confident wrong (hallucinated) answers 45-50% on evidence-removed dev questions, with no added refusals.
-- Built permission-aware retrieval with fail-closed ACL pre-filtering (synthetic ACLs): 0 leaks across 846 user-question pairs and adversarial attacks; post-filtering, the rejected design, left 67% of narrow-access queries empty.
-- Raised SLO-compliant capacity ≥3.7x (0.69→2.56 q/s, Locust load tests) by running the sufficiency check and both answer drafts speculatively in parallel, trading +29% cost per query.
-- Instrumented OpenTelemetry tracing to Langfuse (per-stage spans; tokens and cost per Claude call) and guarded quality with a pass^5 regression suite and 563 pytest tests.
+- Cut confident wrong (hallucinated) answers 45-50% on evidence-removed dev questions, with no added refusals, using a pre-answer sufficiency check; enforced citations via word-for-word quote verification (0.93 precision).
+- Settled 18 design trade-offs with 49 logged evals (paired bootstrap CIs), scored by an LLM-as-a-judge calibrated to human labels (Cohen's κ 0.80) that caught 94% of 50 planted citation errors.
+- Raised capacity ≥3.7x to 2.56 q/s within a 12 s P99 time-to-first-token SLO (Locust) by running the sufficiency check and answer generation speculatively in parallel, at 29% higher cost per query.
+- Built permission-aware retrieval with fail-closed ACL pre-filtering (synthetic ACLs, 97K users): 0 leaks across 846 user-question pairs and 390 adversarial queries, at ~0.98 of exact k-NN recall.
+- Instrumented OpenTelemetry tracing to Langfuse (per-stage spans, tokens and cost per Claude call); guarded quality with 563 pytest tests and a regression suite of 212 questions the baseline answered correctly in all 5 runs (changes gated at 93.1%).
 
-Trimmed 2026-12-28 to 2-3 headline numbers a bullet (17 in all, from about 25). The table keeps the dropped numbers (MRR, the CI, 26x, 97K users, 390 attacks, k-NN recall, 3.2x async, 212 questions) as interview backup.
-
-Written 2026-12-28 by a critic-optimizer loop (two agents, 5 rounds, approved at 9.3/10); every number below was checked against its source.
+Final, owner's wording (2026-12-28), from a critic-optimizer loop (two agents, 5 rounds, 9.3/10) and an outside review. Every number is checked against the table below; numbers not in a bullet (MRR, the CI, 26x, 3.2x async, the 67% post-filtering result) stay as interview backup.
 
 ## Number sources
 
