@@ -262,6 +262,7 @@ class AsyncRetriever:
             response.raise_for_status()
             ids = [h["_id"] for h in response.json()["hits"]["hits"]]
             tracing.set_attrs(s, **{"db.response.returned_rows": len(ids)})
+            tracing.set_summary(s, {"rows": len(ids), "top": ids[:5]})
             return ids
 
     async def _rewritten(self, question: str):
@@ -315,15 +316,23 @@ class AsyncRetriever:
                                          "qa.acl.checked": scope is not None}):  # fmt: skip
             fused = checked(fuse(lists)[:DEPTH], scope, self.chunks)
         texts = [with_header(self.chunks[i], self.heads) for i in fused[: self.depth]]
+        # A retriever, not a generation: with a model name and no type, Langfuse infers a
+        # generation and shows its usage, cost and input as "undefined".
         attrs = {
             "gen_ai.operation.name": "rerank",
             "gen_ai.provider.name": "voyage",
             "gen_ai.request.model": self.rerank_model,
+            "langfuse.observation.type": "retriever",
             "qa.rerank.documents": len(texts),
         }
-        with tracing.span(f"rerank {self.rerank_model}", tracing.CLIENT, **attrs):
+        with tracing.span(f"rerank {self.rerank_model}", tracing.CLIENT, **attrs) as s:
             scores = await self.rerank(question, texts)
-        order = reorder(fused, scores, self.depth)
+            order = reorder(fused, scores, self.depth)
+            tokens = getattr(self.scorer, "last_tokens", 0)
+            tracing.set_attrs(s, **{"qa.rerank.tokens": tokens})
+            tracing.set_io(s, input=question)
+            tracing.set_summary(s, {"documents": len(texts), "tokens": tokens,
+                                    "top": order[:10]})  # fmt: skip
         lap("rerank")
         ms["total"] = lap.total()
         return order, ms, getattr(self.scorer, "last_tokens", 0)

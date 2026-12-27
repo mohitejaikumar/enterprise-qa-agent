@@ -65,9 +65,10 @@ class TracingConfigError(RuntimeError):
 
 
 def wanted(env: Mapping[str, str] | None = None) -> bool:
-    """`[tracing] enabled`, except under QA_FAKE_APIS (load tests) unless QA_TRACE=1."""
+    """`[tracing] enabled`, except under QA_FAKE_APIS (load tests) unless QA_TRACE=1.
+    QA_TRACE=0 turns it off whatever the config says (the test suite sets it)."""
     env = os.environ if env is None else env
-    if not load_config().tracing.enabled:
+    if env.get("QA_TRACE") == "0" or not load_config().tracing.enabled:
         return False
     return not env.get("QA_FAKE_APIS") or env.get("QA_TRACE") == "1"
 
@@ -120,7 +121,9 @@ def setup() -> bool:
 
 
 def instrument(app) -> bool:
-    """A server span per HTTP request, when tracing is on. Call before the app starts."""
+    """A server span per HTTP request, when tracing is on. Call before the app starts.
+    `/api/ask` has none: Langfuse reads a trace's input and output from its root observation,
+    so `qa.ask` (question in, answer out) must be the root, not a child of an empty HTTP span."""
     if not setup():
         return False
     from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -128,7 +131,7 @@ def instrument(app) -> bool:
     FastAPIInstrumentor.instrument_app(
         app,
         tracer_provider=_provider,
-        excluded_urls="api/health",
+        excluded_urls="api/health,api/ask",
         exclude_spans=["receive", "send"],  # an answer streams ~90 events: one span, not 90
     )
     return True
@@ -158,6 +161,13 @@ def set_io(target: Span, input: Any = None, output: Any = None) -> None:
         "langfuse.observation.input": as_json(input) if input is not None else None,
         "langfuse.observation.output": as_json(output) if output is not None else None,
     })  # fmt: skip
+
+
+def set_summary(target: Span, output: Mapping[str, Any]) -> None:
+    """A metadata-only output (counts, ids, tokens; never text), at every content level, so a
+    retrieval step in Langfuse shows what it returned instead of "undefined"."""
+    if target.is_recording():
+        target.set_attribute("langfuse.observation.output", json.dumps(dict(output)))
 
 
 def _clean(attrs: Mapping[str, Any]) -> dict[str, Any]:

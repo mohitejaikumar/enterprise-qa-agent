@@ -13,8 +13,7 @@
 ## 1. What a trace looks like
 
 ```
-POST /api/ask                      server span (FastAPI instrumentation)
-└─ qa.ask                          trace "qa"; input = question, output = final answer
+qa.ask                             the root; trace "qa"; input = question, output = final answer
    ├─ qa.retrieve                  chunks returned
    │  ├─ acl.scope                 only with a user: principals and documents counted
    │  ├─ qa.rewrite                generation: Claude Haiku writes 2-3 queries (D34); output = them

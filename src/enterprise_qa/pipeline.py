@@ -330,6 +330,8 @@ class Pipeline:
                     else:
                         order, ms, _ = await self.search(question, user=user)
                     tracing.set_attrs(s, **{"qa.retrieve.chunks": len(order)})
+                    tracing.set_io(s, input=question)
+                    tracing.set_summary(s, {"chunks": len(order), "top": order[:10]})
                 done.ms.update({k: v for k, v in ms.items() if k != "total"})
                 done.ms["retrieve"] = ms.get("total", since())
                 t = time.perf_counter()

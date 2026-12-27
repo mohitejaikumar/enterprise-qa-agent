@@ -60,9 +60,9 @@ rewrite = true        # D34: Claude Haiku writes 2-3 extra search queries (E38-E
 rerank_depth = 300    # D34: rerank the whole fused top 300, not its top 100 (E40)
 
 [tracing]   # OpenTelemetry traces to Langfuse Cloud over OTLP (docs/observability.md)
-enabled = false        # on only after LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY are in .env
+enabled = true         # on (owner, 2026-12-27): keys in .env; fake-API runs only with QA_TRACE=1
 exporter = "langfuse"
-host = "https://cloud.langfuse.com"   # EU; US: https://us.cloud.langfuse.com (LANGFUSE_HOST overrides)
+host = "https://us.cloud.langfuse.com"   # the owner's project is in the US region; EU: https://cloud.langfuse.com (LANGFUSE_HOST overrides)
 service_name = "enterprise-qa"
 sample_ratio = 1.0     # share of new traces kept; the free plan is 50k units a month, a span is one
 content = "qa"         # "qa": the question and the final answer go to Langfuse; "none": metadata only

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -126,9 +127,15 @@ def test_content_qa_sends_the_question_and_the_final_answer_and_no_chunk(tmp_pat
     assert json.loads(root["langfuse.observation.output"]) == "We rolled back v2.3."
     assert root["langfuse.trace.name"] == "qa" and root["langfuse.trace.tags"] == ("t",)
     others = [s for s in spans.get_finished_spans() if s.name != "qa.ask"]
-    for s in others:  # only the root carries text; no prompt, context or draft text
-        assert not {k for k in s.attributes if k.startswith("langfuse.observation.in")}
-        assert "langfuse.observation.output" not in s.attributes
+    for s in others:  # no prompt, context or draft text below the root
+        if "langfuse.observation.input" in s.attributes:  # retrieval steps: the question only
+            assert json.loads(s.attributes["langfuse.observation.input"]) == (
+                "How was the outage fixed?"
+            )
+        if "langfuse.observation.output" in s.attributes:  # counts and chunk ids, no text
+            out = json.loads(s.attributes["langfuse.observation.output"])
+            assert isinstance(out, dict) and set(out) <= {"chunks", "documents", "rows",
+                                                          "tokens", "top"}  # fmt: skip
     text = attribute_text(spans)
     for words in ("Invoices", "Login outage", "Billing", "Source:"):  # other chunks, titles
         assert words not in text
@@ -202,9 +209,11 @@ def test_tracing_off_records_nothing_and_changes_no_event(tmp_path, spans):
     assert comparable(on) == comparable(off)
 
 
-def test_setup_is_off_when_the_config_says_so():
+def test_setup_is_off_under_the_test_suite_whatever_the_config_says():
     tracing.use_provider(None)
+    assert os.environ["QA_TRACE"] == "0"  # tests/conftest.py
     assert tracing.setup() is False and not tracing.enabled()
+    assert not tracing.wanted({"QA_TRACE": "0"})
     with tracing.span("anything") as s:
         assert not s.is_recording()
 
@@ -268,6 +277,17 @@ def test_retrieval_has_a_span_per_call(spans):
     assert not by_name(spans, "acl.scope")  # no user, no scope span
 
 
+def test_rerank_is_a_retriever_with_a_summary_not_an_undefined_generation(spans):
+    asyncio.run(fake_retriever().search("the question"))
+    rerank = one(spans, "rerank rerank-3-lite").attributes
+    assert rerank["langfuse.observation.type"] == "retriever"  # else Langfuse infers a generation
+    summary = json.loads(rerank["langfuse.observation.output"])
+    assert set(summary) == {"documents", "tokens", "top"}  # counts and chunk ids, no text
+    assert summary["documents"] == len(summary["top"]) or summary["documents"] > 0
+    for s in by_name(spans, "search kw") + by_name(spans, "search vec"):
+        assert set(json.loads(s.attributes["langfuse.observation.output"])) == {"rows", "top"}
+
+
 def test_a_users_scope_records_counts_not_names(spans):
     scope = SimpleNamespace(principals=frozenset({"everyone", "user:ben-carter"}),
                             docs=frozenset({"d"}), check=lambda fused, docs: None)  # fmt: skip
@@ -283,7 +303,7 @@ def test_a_users_scope_records_counts_not_names(spans):
 # ---------------------------------------------------------------- the server span
 
 
-def test_the_server_span_parents_spans_made_while_streaming(spans, monkeypatch):
+def test_qa_ask_is_the_root_and_other_routes_get_a_server_span(spans, monkeypatch):
     from collections.abc import AsyncIterator
 
     from fastapi import FastAPI
@@ -304,14 +324,20 @@ def test_the_server_span_parents_spans_made_while_streaming(spans, monkeypatch):
     def health() -> dict:
         return {"ok": True}
 
+    @app.get("/api/doc/{doc_id}")
+    def doc(doc_id: str) -> dict:
+        return {"doc": doc_id}
+
     assert tracing.instrument(app)
     with TestClient(app) as client:
         assert client.post("/api/ask").status_code == 200
         assert client.get("/api/health").status_code == 200
-    server = [s for s in spans.get_finished_spans() if s.name.startswith("POST")]
-    assert len(server) == 1  # no span per SSE event, none for the health check
-    assert one(spans, "qa.ask").parent.span_id == server[0].context.span_id
-    assert not [s for s in spans.get_finished_spans() if "health" in s.name]
+        assert client.get("/api/doc/d1").status_code == 200
+    finished = spans.get_finished_spans()
+    assert not [s for s in finished if s.name.startswith("POST")]  # no empty span above qa.ask
+    assert one(spans, "qa.ask").parent is None  # Langfuse reads the trace's input/output here
+    assert not [s for s in finished if "health" in s.name]
+    assert [s for s in finished if s.name.startswith("GET /api/doc")]  # other routes are traced
 
 
 # ---------------------------------------------------------------- export to Langfuse
@@ -364,6 +390,7 @@ def test_setup_builds_the_otlp_exporter_from_the_env(monkeypatch):
     for name, value in FAKE_KEYS.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("QA_FAKE_APIS", raising=False)
+    monkeypatch.delenv("QA_TRACE", raising=False)  # conftest turns tracing off; this test asks
     monkeypatch.delenv("LANGFUSE_HOST", raising=False)
     monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
     monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: None)  # never the real .env
@@ -388,7 +415,8 @@ def test_setup_builds_the_otlp_exporter_from_the_env(monkeypatch):
     tracing.use_provider(None)
     try:
         assert tracing.setup() is True
-        assert made["endpoint"] == "https://cloud.langfuse.com/api/public/otel/v1/traces"
+        host = Tracing(enabled=True).host.rstrip("/")  # what `on` configures
+        assert made["endpoint"] == f"{host}/api/public/otel/v1/traces"
         assert made["headers"]["Authorization"].startswith("Basic ")
     finally:
         tracing.shutdown()
