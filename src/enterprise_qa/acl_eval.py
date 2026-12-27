@@ -165,7 +165,8 @@ class Bench:
 
     def mask(self, scope: Scope) -> np.ndarray:
         allowed = np.zeros(len(self.doc_index), dtype=bool)
-        allowed[[self.doc_index[d] for d in scope.docs]] = True
+        # A document without chunks (an empty one) has an ACL but nothing to search.
+        allowed[[self.doc_index[d] for d in scope.docs if d in self.doc_index]] = True
         return allowed[self.chunk_doc]
 
     def scores(self, vector: np.ndarray) -> np.ndarray:
