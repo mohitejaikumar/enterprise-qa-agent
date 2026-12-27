@@ -8,7 +8,7 @@ Data: EnterpriseRAG-Bench (Onyx, arXiv 2605.05253): 512K docs from 9 enterprise 
 - Settled 18 design trade-offs via 49 logged evals (paired bootstrap CIs) with an LLM-as-a-judge 26x cheaper than GPT-5.4, calibrated to human labels (Cohen's κ 0.80), catching 94% of 50 planted citation errors.
 - Enforced citations via word-for-word quote verification (0.93 citation precision); sufficiency-check routing cut confident wrong (hallucinated) answers 45-50% on evidence-removed dev questions, no added refusals.
 - Built permission-aware retrieval with fail-closed ACL pre-filtering (synthetic, 97K users): 0 leaks in 846 user-question pairs and 390 adversarial queries, k-NN recall ≥0.98 of exact; post-filtering left 67% of narrow-access queries empty.
-- Load-tested with Locust (12 s P99 TTFT SLO): speculative parallel LLM calls held P99 TTFT ≤9.9 s to 24 users (was 14.0 s at 12 users), ≥3.7x capacity (2.56 q/s), +29% cost/query; async path +3.2x throughput (API-mocked).
+- Raised SLO-compliant capacity ≥3.7x (0.69→2.56 q/s under a 12 s P99 TTFT SLO, Locust) by running the sufficiency check and both answer drafts speculatively in parallel, at +29% cost/query; async I/O +3.2x server throughput (API-mocked).
 - Instrumented OpenTelemetry tracing to Langfuse (per-stage spans; tokens and cost per Claude call); guarded quality with 563 pytest tests and a pass^5 regression suite (212 questions).
 
 Written 2026-12-28 by a critic-optimizer loop (two agents, 5 rounds, approved at 9.3/10); every number below was checked against its source.
@@ -34,8 +34,9 @@ Written 2026-12-28 by a critic-optimizer loop (two agents, 5 rounds, approved at
 | 4 | 0 leaks in 846 (question, user) pairs and 390 attacks; filtered k-NN recall@300 vs exact 0.989 / 0.978 / 0.999 (asker / colleague / guest) | `EVALS.md` E49 | dev, 282 questions, full corpus |
 | 4 | Post-filtering: a one-group guest got 0 chunks in 67.0% of pairs | `EVALS.md` E49 | dev, full corpus |
 | 5 | SLO target A: TTFT P99 ≤ 12 s, errors ≤ 1% | `EVALS.md` E31 Config | – |
-| 5 | TTFT P99 14.0 s at 12 users (E31) → ≤ 9.9 s at every step 1-24 users (E32) | `EVALS.md` E31, E32; `DECISIONS.md` D30 | load test, real APIs, 50K-subset index, stack before D34 |
-| 5 | ≥3.7x: 0.69 q/s (E31 usable) → 2.56 q/s at 24 users, limit not found | `EVALS.md` E32 | same |
+| 5 | ≥3.7x: 0.69 q/s (E31, last step inside the SLO: 8 users; 12 users failed at TTFT P99 14.0 s) → 2.56 q/s (E32, 24 users, every step passed, limit not found) | `EVALS.md` E31, E32; `DECISIONS.md` D30 | load test, real APIs, 50K-subset index, stack before D34 |
+| 5 | Not in the bullet: at the same 12 users, TTFT P99 14.0 → 9.9 s and P50 6.8 → 4.4 s; E32's worst P99 at any step 9.9 s | `EVALS.md` E31, E32 | same |
+| 5 | Speculative: S2, the plain answer and the candidates answer start together; the one S2 picks is shown, the other cancelled (A3) | `DECISIONS.md` D30 | – |
 | 5 | +29% cost: $0.0033 → $0.0042 per question | `EVALS.md` E32; `DECISIONS.md` D30 | same |
 | 5 | +3.2x: 3.02 → 9.76 q/s at 96 users, paid APIs faked | `EVALS.md` E33 → E34; `DECISIONS.md` D31 | API-mocked |
 | 6 | One trace per question, a span per stage, every Claude call a generation with tokens and cost | `docs/observability.md`; `DECISIONS.md` D37 | – |
