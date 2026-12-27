@@ -2,14 +2,16 @@
 
 **Enterprise RAG Search with Quote-Verified Citations** | Python, FastAPI (async, SSE), OpenSearch (BM25, HNSW), Claude, Voyage AI, OpenTelemetry, Langfuse, Locust, pytest
 
-Data: EnterpriseRAG-Bench (Onyx, arXiv 2605.05253): 512K docs from 9 enterprise tools; frozen 300 dev / 200 held-out test; BM25 baseline reproduces the paper's recall@10 (68.4%).
+Data: EnterpriseRAG-Bench (Onyx, arXiv 2605.05253): 512K docs from 9 enterprise tools; frozen held-out test split; BM25 baseline reproduces the paper's recall@10 exactly.
 
-- Engineered hybrid RAG over 2.1M chunks (BM25 + Voyage vectors on OpenSearch HNSW, RRF, LLM query rewriting, reranking): held-out recall@10 0.71→0.87, MRR 0.61→0.86, judged correctness 0.58→0.71 (paired 95% CI +5.5 to +19 pts).
-- Settled 18 design trade-offs via 49 logged evals (paired bootstrap CIs) with an LLM-as-a-judge 26x cheaper than GPT-5.4, calibrated to human labels (Cohen's κ 0.80), catching 94% of 50 planted citation errors.
-- Enforced citations via word-for-word quote verification (0.93 citation precision); sufficiency-check routing cut confident wrong (hallucinated) answers 45-50% on evidence-removed dev questions, no added refusals.
-- Built permission-aware retrieval with fail-closed ACL pre-filtering (synthetic, 97K users): 0 leaks in 846 user-question pairs and 390 adversarial queries, k-NN recall ≥0.98 of exact; post-filtering left 67% of narrow-access queries empty.
-- Raised SLO-compliant capacity ≥3.7x (0.69→2.56 q/s under a 12 s P99 TTFT SLO, Locust) by running the sufficiency check and both answer drafts speculatively in parallel, at +29% cost/query; async I/O +3.2x server throughput (API-mocked).
-- Instrumented OpenTelemetry tracing to Langfuse (per-stage spans; tokens and cost per Claude call); guarded quality with 563 pytest tests and a pass^5 regression suite (212 questions).
+- Engineered hybrid RAG over 2.1M chunks (BM25 + vector search on OpenSearch HNSW, RRF fusion, LLM query rewriting, reranking), raising held-out recall@10 from 0.71 to 0.87 and judged answer correctness from 0.58 to 0.71.
+- Settled design trade-offs with 49 logged evals (paired bootstrap CIs), scored by an LLM-as-a-judge calibrated to human labels (Cohen's κ 0.80) that caught 94% of planted citation errors.
+- Enforced citations via word-for-word quote verification (0.93 citation precision); a pre-answer sufficiency check cut confident wrong (hallucinated) answers 45-50% on evidence-removed dev questions, with no added refusals.
+- Built permission-aware retrieval with fail-closed ACL pre-filtering (synthetic ACLs): 0 leaks across 846 user-question pairs and adversarial attacks; post-filtering, the rejected design, left 67% of narrow-access queries empty.
+- Raised SLO-compliant capacity ≥3.7x (0.69→2.56 q/s, Locust load tests) by running the sufficiency check and both answer drafts speculatively in parallel, trading +29% cost per query.
+- Instrumented OpenTelemetry tracing to Langfuse (per-stage spans; tokens and cost per Claude call) and guarded quality with a pass^5 regression suite and 563 pytest tests.
+
+Trimmed 2026-12-28 to 2-3 headline numbers a bullet (17 in all, from about 25). The table keeps the dropped numbers (MRR, the CI, 26x, 97K users, 390 attacks, k-NN recall, 3.2x async, 212 questions) as interview backup.
 
 Written 2026-12-28 by a critic-optimizer loop (two agents, 5 rounds, approved at 9.3/10); every number below was checked against its source.
 
