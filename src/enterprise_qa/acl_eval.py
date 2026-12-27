@@ -5,7 +5,7 @@
     uv run python -m enterprise_qa.acl_eval latency     # the same queries, timed alone
     uv run python -m enterprise_qa.acl_eval ef          # filtered HNSW recall by ef_search
     uv run python -m enterprise_qa.acl_eval attacks     # adversarial leak cases
-    uv run python -m enterprise_qa.acl_eval report      # tables for EVALS.md
+    uv run python -m enterprise_qa.acl_eval report      # result tables
 
 Only dev questions with cached query vectors (E10) are used, never the test split, and no paid
 API is called: the Retriever's encoder and reranker are removed before any search, and only its

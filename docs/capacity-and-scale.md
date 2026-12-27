@@ -5,7 +5,7 @@
 - **Measured with fakes:** our own server (one async uvicorn process) scaled linearly to **16.3 q/s at 160 users**. ttft P99 stayed at 9.3 s and its own limit was not found (E34).
 - **Computed from limits on paper:** sustained, the first wall is **Anthropic input tokens at about 5.2 q/s**. The Voyage rerank tier is unknown: it is at least 2.56 q/s, which was measured.
 
-Every number below is labelled **measured (real)**, **measured (fakes)** or **computed**. The method and the older paper ceilings are in [`capacity.md`](capacity.md). Latency questions (how stages are timed, P95 and P99, TTFT, streaming) are in [`interview-latency.md`](interview-latency.md), so they are not repeated here.
+Every number below is labelled **measured (real)**, **measured (fakes)** or **computed**. The method and the older paper ceilings are in [`capacity.md`](capacity.md).
 
 ---
 
@@ -309,10 +309,8 @@ We put the three numbers side by side in each gate (D30) instead of optimising o
 
 ## 6. Sources
 
-- `EVALS.md`: E31, E32, E33, E34, E35 (load tests), and the rerank header cost (about $0.98 per 1,000 questions after the free tokens).
+- Load tests E31-E35; rerank cost about $0.98 per 1,000 questions after the free tokens.
 - `docs/capacity.md`: method, paper ceilings, the fakes' fidelity, and the 10,000-user estimate.
-- `DECISIONS.md`: D30 (A3), D31 (async request path), Minor (context size against facts found).
-- `docs/interview-latency.md`: latency measurement Q&A.
 - Code:
   - `src/enterprise_qa/pipeline.py` (`Pipeline.ask`, `Speculative`, retries);
   - `src/enterprise_qa/server.py` (async `/api/ask`, sync routes);

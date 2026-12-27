@@ -324,10 +324,10 @@ Each is {origin}. Long gold answers are cut at "[...]".
 
 **No metadata in the Hugging Face copy.** Its only columns are {", ".join(f"`{c}`" for c in columns)}.
 The original JSON files in the GitHub repo also hold fields such as author, dates, reviewers and
-participants (checked on one file per source, see `DECISIONS.md` D10).
+participants (checked on one file per source).
 
 **Shared ids.** {shared_ids} ids are each used by two different documents, so {n_docs:,} documents have
-{distinct_ids:,} distinct ids. We merge each pair (see "Minor" in `DECISIONS.md`).
+{distinct_ids:,} distinct ids. We merge each pair.
 
 **Exact duplicates.** {n_docs - distinct_texts:,} documents repeat the content of another one. Counting every copy,
 {repeated_text} have at least one identical twin. Gold documents with a twin: {gold_with_twin}.

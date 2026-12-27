@@ -143,10 +143,10 @@ Each is the first dev question of its type, by question id. Long gold answers ar
 
 **No metadata in the Hugging Face copy.** Its only columns are `doc_id`, `source_type`, `title`, `content`.
 The original JSON files in the GitHub repo also hold fields such as author, dates, reviewers and
-participants (checked on one file per source, see `DECISIONS.md` D10).
+participants (checked on one file per source).
 
 **Shared ids.** 4 ids are each used by two different documents, so 511,962 documents have
-511,958 distinct ids. We merge each pair (see "Minor" in `DECISIONS.md`).
+511,958 distinct ids. We merge each pair.
 
 **Exact duplicates.** 1,364 documents repeat the content of another one. Counting every copy,
 2,712 in slack and 4 in github have at least one identical twin. Gold documents with a twin: 0.

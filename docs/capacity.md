@@ -7,7 +7,7 @@ The method:
 4. Fix it, then recalculate, because the bottleneck moves.
 5. Load test, and stop where P99 crosses the target. That is the usable capacity.
 
-Steps 1-3 were done on paper on 2026-12-26. The step load test (step 5) ran the same day; its result is at the end and in EVALS.md E31. Every resource is counted per question asked to the app (one `POST /api/ask`).
+Steps 1-3 were done on paper on 2026-12-26. The step load test (step 5) ran the same day; its result (E31) is at the end. Every resource is counted per question asked to the app (one `POST /api/ask`).
 
 ## What one question uses
 

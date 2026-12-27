@@ -82,7 +82,7 @@ flowchart LR
 | Fused (Phase 1) | 0.864 | 0.888 | 0.805 | 0.846 | 44 / 55 ms |
 | **Fused, then rerank-3-lite on the top 100, with extra fields and a metadata header** (D23-D25) | **0.941** | **0.955** | **0.954** | **0.917** | **689 ms / 2.2 s** |
 
-On test, the final stack beats BM25 by 12 points of recall@10 (+7.5 to +17.0) and 22 points of MRR. The reranker gives most of it, chiefly on reworded questions (semantic recall@10 0.70 to 0.92), and takes 95% of the search time. Latency excludes the ~350 ms question embedding; the test answer-word column of the last row counts the extra fields in the reference text (E16). Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). Choices and what lost: `DECISIONS.md` D19-D26, `EVALS.md` E7-E16. These are subset numbers. On the full 512K-document corpus the same stack scores 0.835 recall@10 on test, against BM25's 0.714 there (E37, below).
+On test, the final stack beats BM25 by 12 points of recall@10 (+7.5 to +17.0) and 22 points of MRR. The reranker gives most of it, chiefly on reworded questions (semantic recall@10 0.70 to 0.92), and takes 95% of the search time. Latency excludes the ~350 ms question embedding; the test answer-word column of the last row counts the extra fields in the reference text (E16). Tuning the fusion weights lost on held-out folds, so plain RRF stays (E13). These are subset numbers. On the full 512K-document corpus the same stack scores 0.835 recall@10 on test, against BM25's 0.714 there (E37, below).
 
 ### Phase 3: answers with enforced citations
 
@@ -121,7 +121,7 @@ flowchart LR
 
 **Hard case: the right document is missing.** We hid the gold documents of all 282 answerable dev questions. The plain answer then gave a confident wrong answer about a look-alike customer or incident 9-14% of the time. Two checks (a verifier after the answer, and a sufficiency judge before it) cut that by only 15% and doubled false refusals. Routing on the pre-answer check's "several things fit" verdict, so the answer lists the candidates instead of picking one, halved it to 4.6-7.8%. False refusals stayed the same and correctness moved −1 point (E26-E28, D29). On normal test questions, where look-alikes are rare, the route had no measurable effect either way (E30).
 
-Prompt-only citations were already 97.7% precise on dev. A second call that finds the exact quote after the answer keeps the answer text unchanged and gives the app snippets for 90% of cited sentences (D27). Faithfulness fell 4 points on test, on questions the route did not touch too. Choices and what lost: `DECISIONS.md` D27-D29, `EVALS.md` E17-E30.
+Prompt-only citations were already 97.7% precise on dev. A second call that finds the exact quote after the answer keeps the answer text unchanged and gives the app snippets for 90% of cited sentences (D27). Faithfulness fell 4 points on test, on questions the route did not touch too.
 
 ### The full corpus: all 511,962 documents
 
@@ -180,8 +180,6 @@ The async server scaled linearly to 16.3 questions/s at 160 users (E34). The fir
 - **A check can only move along the trade-off; a route can change it.** Two checks traded hallucinations for false refusals almost one for one. Acting on the conflict the check already saw (list the candidates) halved wrong answers on hidden evidence without new refusals.
 - **98% agreement with a human hid a weak judge.** Nearly all labelled citations were right, so agreement could not show that the judge missed 37% of the wrong ones. Errors we planted on purpose did. After a prompt fix it caught 47 of 50 fresh ones.
 
-More in `LEARNINGS.md`.
-
 ## Known limits
 
 - **Caution against correctness.** The corpus holds drafts, proposals, superseded decisions and other customers' versions of the same topic, and they reach the context next to the right document. The answer step is cautious on purpose: it names competing candidates instead of picking one, which halved confident wrong answers when the evidence is missing (E28, D29). The same caution makes it hedge when the evidence is there. Committing to one answer gains about 3 points of correctness and raises confident wrong answers by a quarter or more (E46); a larger model does not remove the hedging (E45). Nothing reliable in the documents marks which version is authoritative, and "use the newest" did not help (E28). The system keeps the cautious side (D36).
@@ -222,8 +220,4 @@ Every stage caches its output, and a ledger stops any call that could pass the s
 
 | File | What it holds |
 | --- | --- |
-| `PLAN.md` | Phases and the next decision |
-| `DECISIONS.md` | Each decision with its options, evidence and consequences |
-| `EVALS.md` | Every evaluation run, with breakdowns and failures |
-| `LEARNINGS.md` | Surprises, mistakes and trade-offs |
 | `DATA.md`, `GLOSSARY.md` | The dataset, and the terms used here |

@@ -105,7 +105,7 @@ Phase 0 BM25 ranks whole documents, so it has no facts in 5,000. The last row co
 | **Total: D34 minus Phase 0 BM25** | 188 |  | +0.161 (+0.105 to +0.219) |  | +0.251 (+0.191 to +0.313) |  | – | BM25 | E1 → E42 |
 | Same 50K stack, full corpus minus subset (E37 − served) | 188 |  | -0.121 (-0.167 to -0.078) |  | -0.128 (-0.171 to -0.087) |  | -0.128 (-0.169 to -0.089) | subset | E17/E30 → E37 |
 
-Test was run once for E37 and once for D34 (E42), after the choices were made on dev. It confirms dev's direction at about 60% of its size (+3.9 against +6.5). The total row is RESUME bullet 1: recall@10 0.714 → 0.874 and MRR 0.614 → 0.864 over Phase 0's BM25, on the same corpus and questions.
+Test was run once for E37 and once for D34 (E42), after the choices were made on dev. It confirms dev's direction at about 60% of its size (+3.9 against +6.5). The total row: recall@10 0.714 → 0.874 and MRR 0.614 → 0.864 over Phase 0's BM25, on the same corpus and questions.
 
 ## 2. Answers, dev (300 questions)
 
@@ -204,7 +204,7 @@ V's and S's faithfulness and citation recall are over the answers they kept. Tho
 
 "Claims" are sentences the judge called supported or unsupported. Headings, lead-ins and "the documents do not say X" sentences are not claims. **One claim in six has no citation** (84.0% on test). The pipeline checks every quote word for word, and the app highlights only quotes that pass (`verified` in `pipeline.py`). On test, 1,837 of the 1,873 quotes shown pass (98.1%), and 96.4% of cited (sentence, chunk) pairs carry a passing quote.
 
-On the full corpus (last two rows) fewer claims carry a citation: 80.5% in the final E42 answers, against 84.0% on the subset. 94.4% of cited pairs carry a word-for-word quote. These are RESUME bullet 2's "81% of claims" and the quote check.
+On the full corpus (last two rows) fewer claims carry a citation: 80.5% in the final E42 answers, against 84.0% on the subset. 94.4% of cited pairs carry a word-for-word quote.
 
 ## 2f. Answers, full corpus, dev (300 and 282 questions)
 
@@ -255,7 +255,7 @@ E37 and E42 are the whole pipeline (S2 candidates route, quotes attached), run o
 
 ## 2h. Calibration: checking the judge
 
-Every number below is recomputed at $0: the owner's label files and the planted-error files in `calibration/`, against the judge's cached verdicts (`judge.compare_labels`, `planted.score`). Only the old-prompt row of E3 is copied from EVALS.md, because the old prompt's calls are no longer built by the code.
+Every number below is recomputed at $0: the owner's label files and the planted-error files in `calibration/`, against the judge's cached verdicts (`judge.compare_labels`, `planted.score`). Only the old-prompt row of E3 is copied from the eval log, because the old prompt's calls are no longer built by the code.
 
 | Check | Items | Agrees with the owner (95% Wilson) | Cohen's κ | False accepts | False rejects |
 | --- | --- | --- | --- | --- | --- |
@@ -379,21 +379,9 @@ Under load (locust, client side, closed loop):
 - **HyDE was never reranked or judged.** The free gold-share check (1c) stopped it.
 - **Section 4's latency is the subset stack before D34.** D34 adds a Haiku call and three times the reranker input. Only a sequential retrieval run was timed (E42), not the app under load.
 
-## 6. Resume claims against the ablation
+## 6. Numbers that differ from the eval log
 
-The bullets as they stand in RESUME.md now (full-corpus numbers since E42). The previous version of this table checked the subset bullets (0.83 → 0.96 recall@10, 0.58 → 0.82 correctness); those were replaced because the final system runs on the full corpus.
-
-| RESUME.md bullet | Supporting rows | Verdict | Note |
-| --- | --- | --- | --- |
-| 1. Recall@10 0.71 → 0.87 and MRR 0.61 → 0.86 (n=188), "with LLM query rewriting, hybrid BM25/vector search over 2.1M chunks and reranking" | 1d total: +0.161 (+0.105 to +0.219) recall@10, +0.251 (+0.191 to +0.313) MRR; same corpus and questions | **Supported** | Most of it is the 50K stack (+12.1); D34 adds +3.9. Fusion and the reranker are the parts that matter (1), so the named parts are right |
-| 2. Correctness 0.58 → 0.71 (n=200; paired CI +5.5 to +19 points; same prompt and model), "by answering from reranked chunks instead of BM25 documents" | 2g total: +0.125 (+0.060 to +0.195) here, +0.055 to +0.190 in E42 (2,000 resamples) | **Supported, and the "by" now holds**: same corpus on both ends. The S2 route and quotes add no correctness on dev (2, E28), so the retrieved context is the change | Either interval is fine; the bullet quotes E42's |
-| 2 (cont.). "81% of claims carry a citation, and every quote is checked word for word before it is highlighted (0.93 citation precision)" | 2e: 1,279 / 1,588 claims (80.5%) in E42; 94.4% of cited pairs have a passing quote; 2g: precision 0.929 | **Supported** | "Every quote is checked" is the check, not a pass rate. The app highlights only those that pass |
-| 3. Judge at 1/26 cost: 27/30 (κ 0.80), no false passes; 94% of 50 unseen planted errors (63% on an earlier set before a prompt fix) | 2h: 27/30 (0.74-0.97), κ 0.80, 0 false accepts; fresh set 47/50 (84-98%); first set 29/46 before the fix | **Supported**, with the caveat already in the bullet: the 63% and the 94% are on different sets | On the hardest answers (hedged, E47) agreement is lower: 24/30, κ 0.61. Not in the bullet; have it ready if asked |
-| 4. P99 ttft −29% (14.0 → 9.9 s at 12 users), sufficiency check and both drafts in parallel, $0.0042/question | 4: server log −3.6 s (−5.4 to −1.9) at 12 users; pooled 1-12 users −3.4 s | **Supported** for the stack it was measured on | Measured on the 50K stack before D34. D34's retrieval is slower (1c), so the absolute P99 of today's system is not 9.9 s. RESUME's number sources say so |
-
-## 7. Numbers that differ from EVALS.md
-
-| What | Here | EVALS.md | Why |
+| What | Here | Eval log | Why |
 | --- | --- | --- | --- |
 | E18 B correctness / Δ vs E17 | 0.757, −0.053 (−0.087 to −0.020) | 0.759, −0.050 (−0.084 to −0.020) (E18) | One answer ran out of tokens. E18 left it out (299); here it counts as wrong, as E20 and E26 do. Completeness 0.680 against 0.683 for the same reason |
 | Facts in 5,000, dev fused / reranked top 100 | 0.852 / 0.904 | 0.853 / 0.905 (E12, E13) | Gold text `whole-extras` here, `whole` there (E14 noted ≤0.001) |
@@ -404,7 +392,7 @@ The bullets as they stand in RESUME.md now (full-corpus numbers since E42). The 
 | E42 − E6 correctness interval | +0.060 to +0.195 | +0.055 to +0.190 (E42) | 10,000 resamples here, 2,000 there; the mean +0.125 is the same |
 | E38 rewriting − E37 recall@10 interval | −0.001 to +0.047 | −0.003 to +0.048 (E38) | Same reason |
 
-Every mean on the ladders matches EVALS.md, apart from the rows above: E5, E6, E12-E17, E21, E25-E28, E30, E37-E42, E44-E47, the subset hidden-evidence counts 26 / 40 / 13 / 22 and the full-corpus ones 40 / 51 / 64.
+Every mean on the ladders matches the eval log, apart from the rows above: E5, E6, E12-E17, E21, E25-E28, E30, E37-E42, E44-E47, the subset hidden-evidence counts 26 / 40 / 13 / 22 and the full-corpus ones 40 / 51 / 64.
 
 ## 8. Interview questions on these ablations
 
