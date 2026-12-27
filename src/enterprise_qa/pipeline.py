@@ -313,7 +313,8 @@ class Pipeline:
         # (tracing.start); the stages below run inside `tracing.use(root)` blocks instead.
         root = tracing.start("qa.ask", **{
             "qa.request_id": done.request_id, "qa.tag": tag, "qa.user_given": user is not None,
-            "qa.question": question if tracing.record_content() else None})  # fmt: skip
+            "langfuse.trace.name": "qa", "langfuse.trace.tags": [tag] if tag else None,
+            "langfuse.observation.input": tracing.as_json(question)})  # fmt: skip
         done.trace_id = tracing.trace_id(root)
 
         def since() -> float:
@@ -414,6 +415,7 @@ class Pipeline:
         reply = "".join(b.text for b in message.content if b.type == "text")
         sentences, abstained = parse_reply(reply, context)
         done.abstained = abstained
+        tracing.set_io(root, output=" ".join(s.text for s in sentences))  # the final answer
         if done.ttft_ms is None:
             done.ttft_ms = since()
         done.answer_ms = since()
@@ -483,7 +485,8 @@ class Speculative:
             try:
                 await self._draft()
             except asyncio.CancelledError:
-                tracing.set_attrs(s, **{"qa.cancelled": True, "qa.usd": self.usd})
+                tracing.set_attrs(s, **{"qa.cancelled": True, "qa.usd": self.usd,
+                                        "gen_ai.usage.cost": self.usd})  # fmt: skip
                 if (usage := self._used()) is not None:
                     tracing.set_attrs(
                         s,

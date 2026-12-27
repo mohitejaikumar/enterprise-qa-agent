@@ -1,12 +1,12 @@
-# Observability: one trace per question
+# Observability: one trace per question, in Langfuse
 
-**Status:** built and tested with an in-memory exporter (`tests/test_tracing.py`, 11 tests); off by default. The Jaeger smoke test (section 2) has not been run yet.
+**Status:** built and tested with an in-memory exporter and a mocked OTLP exporter (`tests/test_tracing.py`, 20 tests). It is off by default. It has not sent anything to Langfuse yet: the owner first creates a Langfuse Cloud project and adds its keys (section 2).
 
 **In short:**
-- Each question becomes one OpenTelemetry trace. The trace has a span per stage: search, context, S2, both answer drafts and quotes. Jaeger shows the trace as a timeline.
-- **Nothing changes when tracing is off.** The default is `[tracing] enabled = false`. No tracer provider and no exporter are set up, and a span costs about 0.5 µs, measured over 100,000 spans. Evals and CLI runs use the sync `Retriever`, which has no spans.
-- **The trace id is in two places:** the `done` event and each row of `data/logs/app-requests.jsonl`. So a slow request found in the log opens straight in Jaeger. The JSONL log is unchanged otherwise, and it is still what the latency tables (E31-E35) are computed from.
-- **Question, answer and chunk text are not recorded,** and neither are user names (section 4).
+- **One trace per question.** Each question is one OpenTelemetry trace, exported over OTLP to **Langfuse Cloud**. The trace has an observation per stage: search, context, S2, both answer drafts and quotes. Langfuse shows every Claude call as a **generation**, with its model, tokens and cost.
+- **What goes to Langfuse** (`content = "qa"`, the owner's choice): the question, the final answer text and the rewrite's 2-3 search queries. **Never:** context chunks, quote text, prompts, the unchosen draft, user names or keys (section 4).
+- **Nothing changes when tracing is off.** The default is `[tracing] enabled = false`. No tracer provider and no exporter are set up, and a span costs about 0.5 µs. Evals and CLI runs use the sync `Retriever`, which has no spans. With `QA_FAKE_APIS` set (load tests), tracing stays off unless `QA_TRACE=1`.
+- **The trace id is in two places:** the `done` event and each row of `data/logs/app-requests.jsonl`. So a slow request in the log can be found in Langfuse. The JSONL log is otherwise unchanged, and the latency tables (E31-E35) are still computed from it.
 
 ---
 
@@ -14,110 +14,118 @@
 
 ```
 POST /api/ask                      server span (FastAPI instrumentation)
-└─ qa.ask                          verdict, style, usd, ttft_ms, total_ms, error
+└─ qa.ask                          trace "qa"; input = question, output = final answer
    ├─ qa.retrieve                  chunks returned
    │  ├─ acl.scope                 only with a user: principals and documents counted
-   │  ├─ qa.rewrite                Claude Haiku writes 2-3 queries (D34), in parallel with:
-   │  ├─ embeddings voyage-4-lite  one per query
-   │  ├─ search <bm25 index>       db.system.name = opensearch, rows returned
-   │  ├─ search <vector index>     the two searches of a query run at once
+   │  ├─ qa.rewrite                generation: Claude Haiku writes 2-3 queries (D34); output = them
+   │  ├─ embeddings voyage-4-lite  embedding, one per query
+   │  ├─ search <bm25 index>       retriever: db.system.name = opensearch, rows returned
+   │  ├─ search <vector index>     retriever: the two searches of a query run at once
    │  ├─ qa.fuse                   RRF, and the permission check when a user is given
    │  └─ rerank rerank-3-lite      documents reranked (300 since D34)
    ├─ qa.context                   blocks in the 5,000-token context
-   ├─ chat claude-haiku-5-5        S2: qa.s2.verdict              ┐ start together (A3, D30)
-   ├─ chat claude-haiku-5-5        plain draft                    │ the one S2 does not choose
-   ├─ chat claude-haiku-5-5        candidates draft               ┘ ends with qa.cancelled = true
+   ├─ chat claude-haiku-5-5        generation, S2: qa.s2.verdict  ┐ start together (A3, D30)
+   ├─ chat claude-haiku-5-5        generation, plain draft        │ the one S2 does not choose
+   ├─ chat claude-haiku-5-5        generation, candidates draft   ┘ ends with qa.cancelled = true
    └─ qa.quotes
-      └─ chat claude-haiku-5-5     one per quote group, in parallel (D27)
+      └─ chat claude-haiku-5-5     generation, one per quote group, in parallel (D27)
 ```
 
-| Span | What it times | Main attributes |
+| Observation | What it times | Main attributes |
 | --- | --- | --- |
-| `qa.ask` | The whole question, from the first event to `done` | `qa.request_id`, `qa.verdict`, `qa.style`, `qa.usd`, `qa.ttft_ms`, `qa.total_ms`, `qa.error`; `qa.abandoned` if the reader left |
+| `qa.ask` | The whole question, from the first event to `done` | `langfuse.trace.name = qa`, `langfuse.trace.tags = [tag]`, input and output (with `content = "qa"`), `qa.request_id`, `qa.verdict`, `qa.style`, `qa.usd`, `qa.ttft_ms`, `qa.total_ms`, `qa.error`; `qa.abandoned` if the reader left |
 | `qa.retrieve` | `AsyncRetriever.search` (embed, searches, fuse, rerank) | `qa.retrieve.chunks` |
-| `chat <model>` | One Claude call | `gen_ai.operation.name = chat`, `gen_ai.provider.name = anthropic`, `gen_ai.request.model`, `gen_ai.usage.input_tokens` / `output_tokens`, `gen_ai.response.finish_reasons`, `gen_ai.response.time_to_first_chunk` (drafts), `qa.call` (s2, answer, quotes), `qa.usd` |
+| `chat <model>` | One Claude call, typed `generation` | `gen_ai.request.model`, `gen_ai.usage.input_tokens` / `output_tokens`, `gen_ai.usage.cost` (the same as `qa.usd`), `gen_ai.response.finish_reasons`, `gen_ai.response.time_to_first_chunk` (drafts), `qa.call` (s2, answer, quotes, rewrite) |
 | `embeddings <model>`, `rerank <model>` | One Voyage call | `gen_ai.provider.name = voyage`, `gen_ai.request.model`, `qa.rerank.documents` |
-| `search <index>` | One OpenSearch query | `db.system.name = opensearch`, `db.operation.name = search`, `db.collection.name`, `db.response.returned_rows`, `qa.search` (bm25 or knn) |
+| `search <index>` | One OpenSearch query, typed `retriever` | `db.system.name = opensearch`, `db.collection.name`, `db.response.returned_rows`, `qa.search` (bm25 or knn) |
 
-**How a span gets its parent, and three mistakes avoided:**
-- **Parents through tasks.** Asyncio tasks copy the current context when they are created. S2 and both drafts are created inside a block where `qa.ask` is current, so they become its children and overlap on the timeline. The quote calls run under `asyncio.gather` the same way. The quote step no longer uses a thread pool (the request path has been async since D31).
-- **`qa.ask` stays open across the generator's `yield`s but is never made current while one is pending.** Attaching a context across a `yield` would leak it to the reader. Detaching it from another task, when the reader leaves, fails. So the stages between yields each run in a `tracing.use(root)` block.
-- **A cancelled draft is not an error.** OpenTelemetry records only `Exception` subclasses, and `CancelledError` is not one. The draft S2 did not choose ends with `qa.cancelled = true`, its tokens so far, and the cost it still pays.
+**How an observation gets its parent:**
+- **Through tasks.** Asyncio tasks copy the current context when they are created. S2 and both drafts are created inside a block where `qa.ask` is current, so they become its children and overlap on the timeline. The quote calls run under `asyncio.gather` the same way.
+- **Open across `yield`s, but never current while one is pending.** `qa.ask` stays open across the generator's `yield`s. Attaching its context across a `yield` would leak it to the reader, so the stages between yields each run in a `tracing.use(root)` block.
+- **A cancelled draft is not an error.** The draft S2 did not choose ends with `qa.cancelled = true`, the tokens it had used, and the cost it still pays. Its text is never sent.
 
 **Errors:** an exception inside a stage sets that span's status to error and records the exception. The pipeline turns failures into an `error` event instead of raising, so `qa.ask` is marked failed by hand (`tracing.fail`).
 
-**Sampling:** `sample_ratio` is a parent-based ratio on the trace id. The server span decides, and every child follows it, so a trace is either complete or absent. It never comes with only some of its spans.
+## 2. Set it up and run it
 
-## 2. Run it
+**Once, by the owner** (Claude does not create accounts or handle keys):
+1. Create a project at `https://cloud.langfuse.com` (EU) or `https://us.cloud.langfuse.com` (US).
+2. In the project settings, create API keys. Add them to `.env`:
+   ```
+   LANGFUSE_PUBLIC_KEY=pk-lf-...
+   LANGFUSE_SECRET_KEY=sk-lf-...
+   LANGFUSE_HOST=https://cloud.langfuse.com    # or https://us.cloud.langfuse.com
+   ```
+   `LANGFUSE_PROJECT_ID` is optional. With it, auth switches from Basic to Bearer (section 5).
+3. In `config.toml`, under `[tracing]`, set `enabled = true`.
 
+If tracing is on and a key is missing, the app stops at start-up. The error names the missing variable and never prints a value.
+
+**Smoke test, $0 in API calls** (every paid API faked; about 3 traces, ~60 Langfuse units):
 ```bash
-# 1. Jaeger (in-memory, 512 MB cap). It sits under the `tracing` profile, so a plain
-#    `docker compose up` leaves it off.
-docker compose --profile tracing up -d jaeger
-curl -sf http://127.0.0.1:16686/ >/dev/null && echo "jaeger up"
+QA_FAKE_APIS=1 QA_TRACE=1 uv run uvicorn enterprise_qa.server:app --port 8765
 
-# 2. Tracing on: in config.toml, under [tracing], set enabled = true.
-
-# 3. The app with every paid API faked ($0).
-QA_FAKE_APIS=1 uv run uvicorn enterprise_qa.server:app --port 8765
-
-# 4. Three questions. Each `done` event carries a trace_id.
 for q in "How did we fix the login outage?" "Who owns the billing service?" "What is our SSO setup?"; do
   curl -s -N -X POST localhost:8765/api/ask -H 'content-type: application/json' \
        -d "{\"question\":\"$q\",\"tag\":\"trace-smoke\"}" | grep -A1 '^event: done' | tail -1
 done
-
-# 5. A trace from the log (the fake run logs to app-requests-fake.jsonl) and its spans in Jaeger.
-#    The batch exporter sends every few seconds.
-T=$(tail -1 data/logs/app-requests-fake.jsonl | python3 -c "import json,sys; print(json.load(sys.stdin)['trace_id'])")
-sleep 6; curl -s "http://127.0.0.1:16686/api/traces/$T" | python3 -c "
-import json,sys; d=json.load(sys.stdin)['data'][0]
-print(len(d['spans']), 'spans:', sorted({s['operationName'] for s in d['spans']}))"
-# open http://127.0.0.1:16686/trace/$T
-
-# 6. Off again: enabled = false, then: docker compose --profile tracing stop jaeger
+tail -3 data/logs/app-requests-fake.jsonl | python3 -c "import json,sys; [print(json.loads(l)['trace_id']) for l in sys.stdin]"
 ```
 
-**Finding a slow request:**
-1. Sort the log by `ttft_ms` or `total_ms`, and take the row's `trace_id`.
-2. Open `/trace/<trace_id>`.
-3. The longest bar shows the stage. Its attributes show why: token counts, chunks reranked, rows returned, and whether a retry happened (as a longer `chat` span).
+Stopping the server flushes the remaining spans. Then, in Langfuse:
+1. Open **Tracing → Traces** and filter by tag `trace-smoke`. There should be 3 traces named `qa`.
+2. Open one. Its input is the question and its output the answer. The tree is that of section 1, with the S2 and draft generations overlapping on the timeline.
+3. Search by a trace id from the log to find the same trace.
 
-With the real APIs, use `data/logs/app-requests.jsonl` instead.
+**Finding a slow request:**
+1. Sort `data/logs/app-requests.jsonl` by `ttft_ms` or `total_ms`, and take the row's `trace_id`.
+2. Find that trace in Langfuse.
+3. The longest bar on its timeline shows the stage. Its attributes show why: token counts, chunks reranked, rows returned, or a retry (which shows as a longer `chat` span).
+
+**Units budget:** the free Hobby plan has 50,000 units a month, and each trace and observation is one unit. A question is about 20 units, so 50,000 units is about 2,500 questions. That is why fake-API load tests stay untraced unless `QA_TRACE=1`. **A traced load test must lower `sample_ratio`:** E32 made 1,159 requests, and at 1.0 it would use about half a month's units. 0.05 keeps about 60 traces.
 
 ## 3. Choices
 
 | Choice | Why |
 | --- | --- |
-| OpenTelemetry SDK, OTLP over HTTP to a local Jaeger (owner, option A) | Vendor-neutral: Tempo, Honeycomb or Langfuse need only a different endpoint. Nothing leaves the laptop. Jaeger's timeline shows A3's overlap directly |
-| Off by default, one `[tracing]` section | Evals, tests and load-test baselines stay as measured. A disabled span is a 0.5 µs no-op |
-| `BatchSpanProcessor` | Export happens off the request path. A span is never sent while the reader waits |
-| FastAPI `exclude_spans=["receive", "send"]` | An answer is about 90 SSE events. Without it, each would be its own span |
-| Health check excluded | Polled by scripts; not worth a trace each |
-| JSONL request log kept | It feeds the latency tables and needs no running service. Tracing adds the per-stage timeline that the log's `ms` totals cannot show for overlapping stages |
+| Langfuse Cloud over OTLP (owner) | It shows LLM calls as generations with tokens and cost, next to the retrieval steps. Self-hosted Langfuse needs at least 16 GiB of memory and 100 GiB of disk, more than this laptop has next to OpenSearch. OTLP keeps the code vendor-neutral: Jaeger was the first exporter, and only the endpoint and headers changed |
+| Content level "qa" (owner) | The question and the answer make a trace readable. Context chunks would carry company documents out and cost many units |
+| The final answer is on `qa.ask` only | Both drafts stream before S2 chooses. Putting text on the root alone guarantees the unchosen draft is never sent |
+| Off by default, and off under `QA_FAKE_APIS` unless `QA_TRACE=1` | Evals, tests and load-test baselines stay as measured, and a load test cannot spend the month's units by accident |
+| `BatchSpanProcessor` | Export happens off the request path |
+| FastAPI `exclude_spans=["receive", "send"]` | An answer is about 90 SSE events; without it, each would be its own span and unit |
+| JSONL request log kept | It feeds the latency tables and needs no outside service |
 
-## 4. What is not recorded, on purpose
+## 4. What goes out, and what never does
 
-- **Text.** The question, the answer, the chunks, the quotes, the prompts and the rewritten queries are never recorded. The GenAI conventions mark message content as opt-in. `record_content = true` adds only the question, on `qa.ask`.
-- **Who asked.** No user name or principal. `acl.scope` records how many principals and documents the user has, and `qa.ask` records whether a user was given at all. A trace of a permissioned search must not become a list of who can see what.
-- **Secrets.** No API key, header or request body. The FastAPI instrumentation captures no headers unless configured to.
-- **Load-test fakes.** Fake calls are traced like real ones, so a fake run's trace shows our own overhead, not the APIs'.
+| Sent to Langfuse | Never sent |
+| --- | --- |
+| Question text (input of `qa.ask`), with `content = "qa"` | Context chunks, titles and metadata headers |
+| Final answer text, without citation markers (output of `qa.ask`), with `content = "qa"` | Prompts (they contain the chunks), quote text |
+| The rewrite's 2-3 search queries (output of `qa.rewrite`), with `content = "qa"` | The draft S2 did not choose |
+| Models, tokens, cost, timings, S2 verdict, counts | User names, principals or groups (only counts), API keys, headers |
+
+`content = "none"` sends metadata only. With content on, the Langfuse project needs the same access control as the corpus, and its data retention (30 days on Hobby) applies. The data here is synthetic (EnterpriseRAG-Bench, MIT). For a real company, content off or a self-hosted Langfuse would be the default.
 
 ## 5. What was verified, and where (2026-12-27)
 
 | What | Value | Source |
 | --- | --- | --- |
-| Python packages | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-http` 1.46.2, `opentelemetry-instrumentation-fastapi` 0.67b2 (released 2026-12-17; extra `fastapi~=0.92`), all `requires_python >=3.10` | PyPI JSON API, `pypi.org/pypi/<name>/json` |
-| APIs | `OTLPSpanExporter(endpoint=...)`, `TracerProvider(sampler=, resource=)`, `ParentBased(TraceIdRatioBased(r))`, `FastAPIInstrumentor.instrument_app(app, tracer_provider=, excluded_urls=, exclude_spans=)`, `trace.use_span` (records only `Exception` subclasses) | Signatures and source of the installed packages (`inspect`) |
-| LLM span names and attributes | `{gen_ai.operation.name} {gen_ai.request.model}`, kind CLIENT; `gen_ai.provider.name` MUST be `anthropic`; cache read and write tokens are added into `gen_ai.usage.input_tokens`; message content is opt-in | `open-telemetry/semantic-conventions-genai`, `docs/anthropic/registry/spans/refinement.anthropic.gen_ai.client.inference.md` (the GenAI pages on opentelemetry.io now point there) |
-| Retrieval spans | `gen_ai.retrieval.client` is deprecated in favour of database conventions, so OpenSearch calls use `db.*` | same repo, `docs/gen-ai/registry/spans/gen_ai.retrieval.client.md` |
-| Database attributes | `db.system.name` (well-known value `opensearch`), `db.collection.name`, `db.operation.name`, `db.response.returned_rows` | opentelemetry.io/docs/specs/semconv/registry/attributes/db/ |
-| Jaeger | `cr.jaegertracing.io/jaegertracing/jaeger:2.23.0`; UI 16686, OTLP gRPC 4317, OTLP HTTP 4318; `GET :16686/api/traces/{trace-id-hex}` (internal API, "subject to change") | jaegertracing.io/docs/latest/getting-started/ and /architecture/apis/ |
-
-`voyage` and `rerank` are not well-known GenAI values, which the conventions allow for providers and operations they do not list.
+| OTLP endpoint | `<host>/api/public/otel/v1/traces` for exporters that need the signal path; base `/api/public/otel`; EU `cloud.langfuse.com`, US `us.cloud.langfuse.com` | langfuse.com/integrations/native/opentelemetry |
+| Transport | OTLP over HTTP, JSON or protobuf; gRPC not supported | same page |
+| Auth | The OTel page shows `Authorization: Bearer <secret key>` plus `langfuse-project-id`. The API reference documents HTTP Basic with the public key as user and the secret key as password. **Chosen:** Basic by default, because it needs only the two keys from the project settings; Bearer when `LANGFUSE_PROJECT_ID` is set | langfuse.com/integrations/native/opentelemetry, langfuse.com/docs/opentelemetry/get-started, api.reference.langfuse.com |
+| Real-time ingestion | `x-langfuse-ingestion-version: 4`; without it, data "can be delayed by up to 10 minutes" | langfuse.com/integrations/native/opentelemetry |
+| Observation types | `langfuse.observation.type`: span, generation, event, embedding, agent, tool, chain, retriever, guardrail, evaluator; an explicit type wins over inference from a model name | same page |
+| Input and output | `langfuse.observation.input` / `.output`, JSON strings, take precedence. Trace-level input and output are deprecated; v4 reads the root observation's | same page |
+| Trace attributes | `langfuse.trace.name` (else the root span's name), `langfuse.trace.tags` (string array) | same page |
+| Usage and cost | `gen_ai.usage.*` for usage, `gen_ai.usage.cost` for the total cost; model from `gen_ai.request.model` | same page |
+| Free plan | Hobby: 50k units a month, 30 days of data, 2 users, no card; a unit is each trace, observation or score | langfuse.com/pricing |
+| Self-hosting | 7 services; at least 4 cores, 16 GiB memory, 100 GiB disk | langfuse.com/self-hosting/docker-compose |
+| Python packages | `opentelemetry-api` / `-sdk` / `-exporter-otlp-proto-http` 1.46.2, `opentelemetry-instrumentation-fastapi` 0.67b2; `OTLPSpanExporter(endpoint=, headers=)` | PyPI; installed packages' signatures |
+| GenAI and DB attributes | `gen_ai.provider.name = anthropic`; cache tokens added into `gen_ai.usage.input_tokens`; `db.system.name = opensearch` | `open-telemetry/semantic-conventions-genai`; opentelemetry.io db registry |
 
 ## 6. Interview questions
 
-1. **"P99 time to first token doubled overnight. How do you find out why?"** Take the slowest rows of the request log and open their traces. Find the longest bar before the first token, then check whether it is the same stage in each trace. Under A3 that is the S2 or answer `chat` span. A long span with normal token counts points at the API, which would show retries as a longer span. A long `rerank` with 300 documents points at the reranker's depth (D34). Then confirm on the aggregate: the log's `ms` per stage across all rows, not just the traced ones.
-2. **"Why sample, and why decide at the root?"** At real traffic, keeping every trace costs storage and export bandwidth, and most traces of fast requests teach nothing. A parent-based ratio decides once per trace id, so a kept trace is whole, never a parent without its children. The weakness is that a uniform ratio keeps as few slow traces as fast ones. Tail-based sampling in an OpenTelemetry Collector (keep every trace over 10 s or with an error) fixes that, at the cost of buffering whole traces before deciding.
-3. **"Traces of an enterprise search system can leak what they are meant to debug. What do you keep out?"** Prompt, answer and document text, because a trace store usually has wider access than the documents. User identities and group lists, because they map who can see what. Keys and headers. Here text is opt-in and records only the question, and a permission scope records counts. With content on, the trace store needs the same access control as the corpus, and a retention limit.
+1. **"P99 time to first token doubled overnight. How do you find out why?"** Take the slowest rows of the request log and open their traces. Find the longest bar before the first token, and check whether it is the same stage each time. Under A3 that is the S2 or answer generation. A long generation with normal token counts points at the API, and a long `rerank` with 300 documents at the reranker's depth (D34). Then confirm on the aggregate: the log's `ms` per stage over all rows, not only the traced ones.
+2. **"Your trace store bills per span. How do you keep the useful traces?"** Head sampling by trace id (`sample_ratio`, parent-based) keeps whole traces and cuts volume evenly, but it keeps as few slow traces as fast ones. Tail sampling in an OpenTelemetry Collector keeps every trace over a threshold or with an error. Fewer spans per trace help too: SSE events are not spans here.
+3. **"Traces can leak what they are meant to debug. What did you send out?"** The question and the final answer only, on the root, as metadata of a synthetic corpus. Never the chunks or prompts, because the trace store has wider access than the documents. Never who asked, because a permission scope maps who can see what; only counts are kept. With real company data, content would be off, or Langfuse self-hosted with the corpus's access rules.

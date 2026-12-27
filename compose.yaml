@@ -37,17 +37,5 @@ services:
       timeout: 5s
       retries: 30
 
-  # Traces (docs/observability.md). Only with the profile, so `docker compose up` leaves it off:
-  #   docker compose --profile tracing up -d jaeger      UI on http://127.0.0.1:16686
-  # Jaeger v2 all-in-one keeps traces in memory, so they are gone when it stops.
-  jaeger:
-    image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
-    profiles: ["tracing"]
-    ports:
-      - "127.0.0.1:16686:16686"   # UI and query API
-      - "127.0.0.1:4318:4318"     # OTLP over HTTP, where tracing.py exports
-      - "127.0.0.1:4317:4317"     # OTLP over gRPC, unused here
-    mem_limit: 512m               # Docker's memory is shared with OpenSearch's k-NN graphs
-
 volumes:
   opensearch-data:

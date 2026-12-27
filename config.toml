@@ -59,12 +59,13 @@ max_output_tokens = 4000
 rewrite = true        # D34: Claude Haiku writes 2-3 extra search queries (E38-E41)
 rerank_depth = 300    # D34: rerank the whole fused top 300, not its top 100 (E40)
 
-[tracing]   # OpenTelemetry traces to a local Jaeger (docs/observability.md)
-enabled = false        # on: `docker compose --profile tracing up -d jaeger` first
+[tracing]   # OpenTelemetry traces to Langfuse Cloud over OTLP (docs/observability.md)
+enabled = false        # on only after LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY are in .env
+exporter = "langfuse"
+host = "https://cloud.langfuse.com"   # EU; US: https://us.cloud.langfuse.com (LANGFUSE_HOST overrides)
 service_name = "enterprise-qa"
-endpoint = "http://127.0.0.1:4318/v1/traces"   # Jaeger's OTLP over HTTP
-sample_ratio = 1.0     # share of new traces kept, decided by trace id (parent-based)
-record_content = false # true: the question text on the qa.ask span; answers and chunks never
+sample_ratio = 1.0     # share of new traces kept; the free plan is 50k units a month, a span is one
+content = "qa"         # "qa": the question and the final answer go to Langfuse; "none": metadata only
 
 [judging]
 candidates = ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.4"]   # dev runs use gpt-6-luna (D17)

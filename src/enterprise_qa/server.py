@@ -12,7 +12,7 @@ Startup loads the chunks and connects to OpenSearch, Anthropic and Voyage (Pipel
 it takes about a minute. The pipeline is async (D31), so a stream holds no pool thread while
 it waits.
 
-With `[tracing] enabled`, every request is an OpenTelemetry trace sent to a local Jaeger
+With `[tracing] enabled`, every request is an OpenTelemetry trace sent to Langfuse Cloud
 (tracing.py, docs/observability.md); the `done` event carries its trace id.
 
 `user` (optional) searches and opens only what that user may read (acl.py, D33). It

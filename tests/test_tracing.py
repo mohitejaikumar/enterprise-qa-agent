@@ -1,6 +1,7 @@
 """Tracing (tracing.py): the span tree of one request, with every paid API faked, for $0."""
 
 import asyncio
+import base64
 import json
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ from opentelemetry.trace import StatusCode
 from test_pipeline import FakeClient, pipeline
 
 from enterprise_qa import tracing
+from enterprise_qa.config import Tracing, load_config
 from enterprise_qa.retrieve import AsyncRetriever
 
 QUOTES = [{"sentence": 1, "block": 1, "quote": "rolled back v2.3"}]
@@ -113,11 +115,39 @@ def test_llm_spans_carry_the_genai_attributes(tmp_path, spans):
     assert chosen.attributes["gen_ai.response.time_to_first_chunk"] >= 0
 
 
-def test_no_text_is_recorded_by_default(tmp_path, spans):
+def attribute_text(exporter) -> str:
+    return json.dumps([dict(s.attributes) for s in exporter.get_finished_spans()], default=str)
+
+
+def test_content_qa_sends_the_question_and_the_final_answer_and_no_chunk(tmp_path, spans):
     asked(pipeline(tmp_path, FakeClient("sufficient", PIECES, QUOTES)))
-    text = json.dumps([dict(s.attributes) for s in spans.get_finished_spans()], default=str)
+    root = one(spans, "qa.ask").attributes
+    assert json.loads(root["langfuse.observation.input"]) == "How was the outage fixed?"
+    assert json.loads(root["langfuse.observation.output"]) == "We rolled back v2.3."
+    assert root["langfuse.trace.name"] == "qa" and root["langfuse.trace.tags"] == ("t",)
+    others = [s for s in spans.get_finished_spans() if s.name != "qa.ask"]
+    for s in others:  # only the root carries text; no prompt, context or draft text
+        assert not {k for k in s.attributes if k.startswith("langfuse.observation.in")}
+        assert "langfuse.observation.output" not in s.attributes
+    text = attribute_text(spans)
+    for words in ("Invoices", "Login outage", "Billing", "Source:"):  # other chunks, titles
+        assert words not in text
+
+
+def test_content_none_sends_no_text(tmp_path, spans, monkeypatch):
+    monkeypatch.setattr(tracing, "content", lambda: False)
+    asked(pipeline(tmp_path, FakeClient("sufficient", PIECES, QUOTES)))
+    text = attribute_text(spans)
     for words in ("outage", "rolled back", "Login", "Invoices"):
         assert words not in text
+
+
+def test_claude_calls_are_generations_with_cost(tmp_path, spans):
+    asked(pipeline(tmp_path, FakeClient("sufficient", PIECES, QUOTES)))
+    chats = by_name(spans, "chat claude-haiku-5-5")
+    assert chats and all(c.attributes["langfuse.observation.type"] == "generation" for c in chats)
+    finished = [c for c in chats if not c.attributes.get("qa.cancelled")]
+    assert all(c.attributes["gen_ai.usage.cost"] == c.attributes["qa.usd"] for c in finished)
 
 
 def test_the_trace_id_is_in_the_request_log_row(tmp_path, spans):
@@ -231,7 +261,10 @@ def test_retrieval_has_a_span_per_call(spans):
     assert knn.attributes["db.system.name"] == "opensearch"
     assert knn.attributes["qa.search"] == "knn"
     assert knn.attributes["db.response.returned_rows"] in (1, 2)
-    assert one(spans, "qa.rewrite").attributes["qa.rewrite.queries"] == 1
+    rewrite = one(spans, "qa.rewrite").attributes
+    assert rewrite["qa.rewrite.queries"] == 1
+    assert json.loads(rewrite["langfuse.observation.output"]) == ["rewrite one"]
+    assert knn.attributes["langfuse.observation.type"] == "retriever"
     assert not by_name(spans, "acl.scope")  # no user, no scope span
 
 
@@ -279,3 +312,84 @@ def test_the_server_span_parents_spans_made_while_streaming(spans, monkeypatch):
     assert len(server) == 1  # no span per SSE event, none for the health check
     assert one(spans, "qa.ask").parent.span_id == server[0].context.span_id
     assert not [s for s in spans.get_finished_spans() if "health" in s.name]
+
+
+# ---------------------------------------------------------------- export to Langfuse
+
+FAKE_KEYS = {"LANGFUSE_PUBLIC_KEY": "pk-lf-test", "LANGFUSE_SECRET_KEY": "sk-lf-test"}
+
+
+def test_the_exporter_targets_langfuse_with_basic_auth():
+    args = tracing.langfuse_exporter_args({**FAKE_KEYS, "LANGFUSE_HOST": "https://us.example/"})
+    assert args["endpoint"] == "https://us.example/api/public/otel/v1/traces"
+    expected = "Basic " + base64.b64encode(b"pk-lf-test:sk-lf-test").decode()
+    assert args["headers"]["Authorization"] == expected
+    assert args["headers"]["x-langfuse-ingestion-version"] == "4"
+
+
+def test_the_host_comes_from_config_unless_the_env_overrides_it():
+    args = tracing.langfuse_exporter_args(FAKE_KEYS)
+    assert args["endpoint"].endswith("/api/public/otel/v1/traces")
+    assert args["endpoint"].startswith(load_config().tracing.host.rstrip("/"))
+
+
+def test_a_project_id_switches_to_bearer_auth():
+    args = tracing.langfuse_exporter_args({**FAKE_KEYS, "LANGFUSE_PROJECT_ID": "proj-1"})
+    assert args["headers"]["Authorization"] == "Bearer sk-lf-test"
+    assert args["headers"]["langfuse-project-id"] == "proj-1"
+
+
+def test_missing_keys_fail_fast_and_never_show_values():
+    with pytest.raises(tracing.TracingConfigError) as error:
+        tracing.langfuse_exporter_args({"LANGFUSE_PUBLIC_KEY": "pk-lf-do-not-print"})
+    message = str(error.value)
+    assert "LANGFUSE_SECRET_KEY" in message and "pk-lf-do-not-print" not in message
+
+
+def on(monkeypatch):
+    settings = SimpleNamespace(tracing=Tracing(enabled=True))
+    monkeypatch.setattr(tracing, "load_config", lambda: settings)
+
+
+def test_fake_api_runs_are_not_traced_unless_asked(monkeypatch):
+    on(monkeypatch)
+    assert tracing.wanted({}) is True
+    assert tracing.wanted({"QA_FAKE_APIS": "1"}) is False
+    assert tracing.wanted({"QA_FAKE_APIS": "rerank"}) is False
+    assert tracing.wanted({"QA_FAKE_APIS": "1", "QA_TRACE": "1"}) is True
+
+
+def test_setup_builds_the_otlp_exporter_from_the_env(monkeypatch):
+    on(monkeypatch)
+    for name, value in FAKE_KEYS.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("QA_FAKE_APIS", raising=False)
+    monkeypatch.delenv("LANGFUSE_HOST", raising=False)
+    monkeypatch.delenv("LANGFUSE_PROJECT_ID", raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: None)  # never the real .env
+    made = {}
+
+    class Exporter:
+        def __init__(self, **kwargs):
+            made.update(kwargs)
+
+        def export(self, spans):
+            return None
+
+        def shutdown(self):
+            return None
+
+        def force_flush(self, timeout_millis=None):
+            return True
+
+    import opentelemetry.exporter.otlp.proto.http.trace_exporter as otlp
+
+    monkeypatch.setattr(otlp, "OTLPSpanExporter", Exporter)
+    tracing.use_provider(None)
+    try:
+        assert tracing.setup() is True
+        assert made["endpoint"] == "https://cloud.langfuse.com/api/public/otel/v1/traces"
+        assert made["headers"]["Authorization"].startswith("Basic ")
+    finally:
+        tracing.shutdown()
+        tracing.use_provider(None)

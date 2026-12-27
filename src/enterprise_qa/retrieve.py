@@ -238,7 +238,8 @@ class AsyncRetriever:
 
     async def _embedded(self, text: str):
         attrs = {"gen_ai.operation.name": "embeddings", "gen_ai.provider.name": "voyage",
-                 "gen_ai.request.model": self.embed_model}  # fmt: skip
+                 "gen_ai.request.model": self.embed_model,
+                 "langfuse.observation.type": "embedding"}  # fmt: skip
         with tracing.span(f"embeddings {self.embed_model}", tracing.CLIENT, **attrs):
             return await self.embed(text)
 
@@ -254,7 +255,8 @@ class AsyncRetriever:
     async def _ids(self, index: str, body: dict) -> list[str]:
         attrs = {"db.system.name": "opensearch", "db.operation.name": "search",
                  "db.collection.name": index,
-                 "qa.search": "knn" if index == self.vector else "bm25"}  # fmt: skip
+                 "qa.search": "knn" if index == self.vector else "bm25",
+                 "langfuse.observation.type": "retriever"}  # fmt: skip
         with tracing.span(f"search {index}", tracing.CLIENT, **attrs) as s:
             response = await self.opensearch.post(f"/{index}/_search", json=body)
             response.raise_for_status()
@@ -263,10 +265,14 @@ class AsyncRetriever:
             return ids
 
     async def _rewritten(self, question: str):
-        with tracing.span("qa.rewrite") as s:
+        settings = getattr(self.rewriter, "settings", None)
+        model = str(getattr(settings, "model", "") or "")
+        attrs = tracing.chat_attrs(model, "rewrite") if model else {}
+        with tracing.span("qa.rewrite", **attrs) as s:
             queries, rewrite_ms, error = await self.rewriter(question)
             tracing.set_attrs(s, **{"qa.rewrite.queries": len(queries),
                                     "qa.rewrite.error": error or None})  # fmt: skip
+            tracing.set_io(s, output=queries)  # derived from the question, no chunk text
             return queries, rewrite_ms, error
 
     def _scoped(self, user: str | None) -> Scope | None:

@@ -1,25 +1,36 @@
-"""OpenTelemetry tracing for the app: one trace per question, exported to a local Jaeger.
+"""OpenTelemetry tracing for the app: one trace per question, exported to Langfuse Cloud.
 
-    docker compose --profile tracing up -d jaeger      # UI on http://127.0.0.1:16686
-    # set enabled = true under [tracing] in config.toml, then start the server as usual
+    # .env: LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY (and LANGFUSE_HOST for the US region)
+    # config.toml: enabled = true under [tracing], then start the server as usual
 
 Off by default (`[tracing] enabled = false`). Then no tracer provider is set, `span` hands back
 OpenTelemetry's invalid span without touching the context, and evals, CLI runs and tests run as
-before. On, the server's FastAPI app gets a server span per request, and the pipeline adds a
-child span per stage (docs/observability.md has the tree).
+before. With QA_FAKE_APIS set (load tests), tracing stays off unless QA_TRACE=1: the free
+Langfuse plan is 50k units a month and every span is one. On, the server's FastAPI app gets a
+server span per request, and the pipeline adds a child span per stage (docs/observability.md).
+
+Export is OTLP over HTTP/protobuf to `<host>/api/public/otel/v1/traces`. Auth is HTTP Basic
+with the project's public and secret key (Langfuse's API reference); with LANGFUSE_PROJECT_ID
+set it is a Bearer secret key plus a `langfuse-project-id` header instead (Langfuse's OTel
+page). `x-langfuse-ingestion-version: 4` makes traces appear in real time.
 
 Attribute names follow the OpenTelemetry semantic conventions where one fits: `gen_ai.*` for
-Claude and Voyage calls (GenAI conventions, Anthropic refinement), `db.*` for OpenSearch
-(database conventions, `db.system.name = opensearch`). Ours are under `qa.*`.
+Claude and Voyage calls, `db.*` for OpenSearch. `langfuse.*` attributes type the observations
+(Claude calls are generations) and name the trace. Ours are under `qa.*`.
 
-Question, answer and chunk text are never recorded unless `record_content = true`, and then only
-the question, on the `qa.ask` span. User names are never recorded: a permission scope records
-how many principals it has.
+What goes to Langfuse, with `content = "qa"`: the question (input of `qa.ask`), the final answer
+text (its output) and the rewrite's two or three search queries. Never: context chunks, quote
+text, prompts, the unchosen draft's text, user names or keys. A permission scope records how
+many principals and documents a user has, not who they are. `content = "none"` sends metadata
+only.
 
 The trace id goes into the request log row and the SSE `done` event (`Done.trace_id`), so a slow
-row in data/logs/app-requests.jsonl opens in Jaeger at /trace/<trace_id>.
+row in data/logs/app-requests.jsonl can be found in Langfuse by its trace id.
 """
 
+import base64
+import json
+import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any
@@ -45,13 +56,54 @@ def use_provider(provider) -> None:
     _provider = provider
 
 
+KEY_VARS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
+OTEL_PATH = "/api/public/otel/v1/traces"
+
+
+class TracingConfigError(RuntimeError):
+    """Tracing is on but cannot export; the message names variables, never their values."""
+
+
+def wanted(env: Mapping[str, str] | None = None) -> bool:
+    """`[tracing] enabled`, except under QA_FAKE_APIS (load tests) unless QA_TRACE=1."""
+    env = os.environ if env is None else env
+    if not load_config().tracing.enabled:
+        return False
+    return not env.get("QA_FAKE_APIS") or env.get("QA_TRACE") == "1"
+
+
+def langfuse_exporter_args(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Endpoint and headers for Langfuse's OTLP endpoint, from the keys in the environment."""
+    env = os.environ if env is None else env
+    if missing := [name for name in KEY_VARS if not env.get(name)]:
+        raise TracingConfigError(
+            f"tracing is on but {', '.join(missing)} is not set: add it to .env "
+            "(Langfuse project settings, API keys) or set enabled = false under [tracing]"
+        )
+    host = (env.get("LANGFUSE_HOST") or load_config().tracing.host).rstrip("/")
+    headers = {"x-langfuse-ingestion-version": "4"}
+    if project := env.get("LANGFUSE_PROJECT_ID"):
+        headers["Authorization"] = f"Bearer {env['LANGFUSE_SECRET_KEY']}"
+        headers["langfuse-project-id"] = project
+    else:
+        pair = f"{env['LANGFUSE_PUBLIC_KEY']}:{env['LANGFUSE_SECRET_KEY']}".encode()
+        headers["Authorization"] = f"Basic {base64.b64encode(pair).decode()}"
+    return {"endpoint": host + OTEL_PATH, "headers": headers}
+
+
 def setup() -> bool:
     """Start tracing from `[tracing]` in config.toml. Returns whether it is on. Idempotent."""
-    settings = load_config().tracing
-    if not settings.enabled:
-        return False
     if _provider is not None:
         return True
+    if not wanted():
+        return False
+    from dotenv import load_dotenv
+
+    from enterprise_qa.config import ROOT
+
+    load_dotenv(ROOT / ".env")
+    settings = load_config().tracing
+    exporter_args = langfuse_exporter_args()
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
@@ -62,7 +114,7 @@ def setup() -> bool:
         resource=Resource.create({"service.name": settings.service_name}),
         sampler=ParentBased(TraceIdRatioBased(settings.sample_ratio)),
     )
-    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=settings.endpoint)))
+    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(**exporter_args)))
     use_provider(provider)
     return True
 
@@ -88,8 +140,24 @@ def shutdown() -> None:
         _provider.shutdown()
 
 
-def record_content() -> bool:
-    return enabled() and load_config().tracing.record_content
+def content() -> bool:
+    """Whether the question, the final answer and the rewritten queries go to Langfuse."""
+    return enabled() and load_config().tracing.content == "qa"
+
+
+def as_json(value: Any) -> str | None:
+    """Langfuse reads observation input and output as JSON strings."""
+    return json.dumps(value, ensure_ascii=False) if content() else None
+
+
+def set_io(target: Span, input: Any = None, output: Any = None) -> None:
+    """Input and output of an observation, only with `content = "qa"`."""
+    if not content():
+        return
+    set_attrs(target, **{
+        "langfuse.observation.input": as_json(input) if input is not None else None,
+        "langfuse.observation.output": as_json(output) if output is not None else None,
+    })  # fmt: skip
 
 
 def _clean(attrs: Mapping[str, Any]) -> dict[str, Any]:
@@ -146,7 +214,7 @@ def fail(target: Span, error: BaseException) -> None:
 
 
 def trace_id(target: Span) -> str:
-    """The span's trace id as Jaeger shows it (32 hex digits), or "" when not traced."""
+    """The span's trace id as OTLP sends it (32 hex digits), or "" when not traced."""
     context = target.get_span_context()
     return format(context.trace_id, "032x") if context.is_valid else ""
 
@@ -157,6 +225,7 @@ def chat_attrs(model: str, call: str, **extra: Any) -> dict[str, Any]:
         "gen_ai.operation.name": "chat",
         "gen_ai.provider.name": "anthropic",
         "gen_ai.request.model": model,
+        "langfuse.observation.type": "generation",
         "qa.call": call,  # s2, answer, quotes or rewrite
         **extra,
     }
@@ -168,7 +237,7 @@ def record_usage(target: Span, message: Any, usd: float | None = None) -> None:
     if not target.is_recording() or message is None:
         return
     usage = getattr(message, "usage", None)
-    attrs: dict[str, Any] = {"qa.usd": usd}
+    attrs: dict[str, Any] = {"qa.usd": usd, "gen_ai.usage.cost": usd}
     if usage is not None:
         read = getattr(usage, "cache_read_input_tokens", 0) or 0
         write = getattr(usage, "cache_creation_input_tokens", 0) or 0

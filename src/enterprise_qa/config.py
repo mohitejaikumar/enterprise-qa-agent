@@ -3,6 +3,7 @@
 import tomllib
 from functools import cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -105,13 +106,14 @@ class Retrieval(BaseModel):
 
 
 class Tracing(BaseModel):
-    """OpenTelemetry traces to a local Jaeger (tracing.py, docs/observability.md)."""
+    """OpenTelemetry traces to Langfuse Cloud over OTLP (tracing.py, docs/observability.md)."""
 
     enabled: bool = False  # off: no provider, no exporter, spans are no-ops
+    exporter: Literal["langfuse"] = "langfuse"
+    host: str = "https://cloud.langfuse.com"  # EU; LANGFUSE_HOST in .env overrides it
     service_name: str = "enterprise-qa"
-    endpoint: str = "http://127.0.0.1:4318/v1/traces"  # Jaeger's OTLP over HTTP
     sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)  # of new traces, by trace id
-    record_content: bool = False  # the question text on the qa.ask span; never answers or chunks
+    content: Literal["none", "qa"] = "qa"  # qa: the question and the final answer text
 
 
 class Judging(BaseModel):
