@@ -160,8 +160,12 @@ def index_keyword() -> None:
     print(f"{index}: {count:,} chunks")
 
 
-def index_vectors() -> None:
-    """HNSW fp16 with the subset's settings (D22), from the memory-mapped vectors."""
+def index_vectors(with_acl: bool = False) -> None:
+    """HNSW fp16 with the subset's settings (D22), from the memory-mapped vectors. With
+    `with_acl`, each chunk carries its document's ACL (`acl build --corpus full`), so filtered
+    k-NN uses `terms acl` (D33). It replaces the index of the same name; the vectors are the
+    same, the graph is built anew (`knn-compare` measures the difference)."""
+    from enterprise_qa import acl as acl_module
     from enterprise_qa.stack_eval import PRECISION
     from enterprise_qa.store_eval import chunk_sources, load_opensearch
 
@@ -170,7 +174,10 @@ def index_vectors() -> None:
     vectors = np.load(vectors_path(model), mmap_mode="r")
     if len(vectors) != len(chunks):
         raise SystemExit(f"{len(vectors):,} vectors for {len(chunks):,} chunks")
-    load_opensearch(chunks, chunk_sources(chunks), vectors, FULL, (PRECISION,))
+    acl = acl_module.load("full") if with_acl else None
+    if acl is not None and (missing := sum(c.doc_id not in acl.docs for c in chunks)):
+        raise SystemExit(f"{missing:,} chunks have no ACL: rerun `acl build --corpus full`")
+    load_opensearch(chunks, chunk_sources(chunks), vectors, FULL, (PRECISION,), acl=acl)
 
 
 REPORT_METRICS = ("recall@10", "mrr", "facts in 5000")
@@ -367,12 +374,63 @@ def retrieval_report(split: str) -> dict:
     return result
 
 
+def knn_path(name: str) -> Path:
+    return load_config().paths.cache / "acl" / f"full-knn-dev-{name}.jsonl"
+
+
+def knn_snapshot(name: str) -> Path:
+    """Unfiltered k-NN top 300 per dev question on the full vector index, from cached query
+    vectors ($0): taken before the index is rebuilt with `acl`, and again after, to compare."""
+    import json
+
+    from enterprise_qa.bm25 import connect
+    from enterprise_qa.chunk_eval import DEPTH
+    from enterprise_qa.stack_eval import EF_SEARCH, question_vectors, split_questions
+
+    client, index = connect(), vector_index_name()
+    client.transport.perform_request("GET", f"/_plugins/_knn/warmup/{index}")
+    questions = split_questions("dev")
+    vectors = question_vectors("dev", questions)
+    out = knn_path(name)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open("w") as f:
+        for q, v in zip(questions, vectors, strict=True):
+            knn = {"vector": v.tolist(), "k": DEPTH, "method_parameters": {"ef_search": EF_SEARCH}}
+            body = {"size": DEPTH, "_source": False, "query": {"knn": {"embedding": knn}}}
+            hits = client.search(index=index, body=body, request_timeout=120)["hits"]["hits"]
+            f.write(json.dumps({"question_id": q.question_id, "ids": [h["_id"] for h in hits]}))
+            f.write("\n")
+    print(f"wrote {out} ({len(questions)} questions)")
+    return out
+
+
+def knn_compare(before: str, after: str) -> dict:
+    """Overlap of two snapshots' top 10 and top 300, per question."""
+    import json
+
+    def read(name: str) -> dict[str, list[str]]:
+        rows = map(json.loads, knn_path(name).read_text().splitlines())
+        return {r["question_id"]: r["ids"] for r in rows}
+
+    a, b = read(before), read(after)
+    out = {}
+    for k in (10, 300):
+        shares = sorted(len(set(a[q][:k]) & set(b[q][:k])) / k for q in a)
+        out[f"top{k}"] = {"mean": float(np.mean(shares)), "min": shares[0],
+                          "identical": sum(s == 1.0 for s in shares)}  # fmt: skip
+    out["same_order_top10"] = sum(a[q][:10] == b[q][:10] for q in a)
+    out["questions"] = len(a)
+    print(json.dumps(out, indent=2))
+    return out
+
+
 def main() -> None:
     cli = argparse.ArgumentParser(description="the chosen stack on the full corpus")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("embed", help="vectors for every chunk of the full corpus")
     commands.add_parser("index-keyword", help="BM25 index with the metadata header")
-    commands.add_parser("index-vectors", help="HNSW fp16 index, after `embed`")
+    vectors_cli = commands.add_parser("index-vectors", help="HNSW fp16 index, after `embed`")
+    vectors_cli.add_argument("--acl", action="store_true", help="add each chunk's ACL (D33)")
     report = commands.add_parser("report", help="subset against full corpus, retrieval")
     report.add_argument("--split", default="dev", choices=("dev", "test"))
     lost = commands.add_parser("losses", help="where the full corpus loses gold documents")
@@ -383,13 +441,22 @@ def main() -> None:
     wrong.add_argument("--split", default="dev", choices=("dev", "test"))
     wrong.add_argument("answers", type=Path)
     wrong.add_argument("judged", type=Path)
+    snap = commands.add_parser("knn-snapshot", help="unfiltered k-NN top 300 on dev ($0)")
+    snap.add_argument("name")
+    compare = commands.add_parser("knn-compare", help="overlap of two k-NN snapshots")
+    compare.add_argument("before")
+    compare.add_argument("after")
     args = cli.parse_args()
-    if args.command == "embed":
+    if args.command == "knn-snapshot":
+        knn_snapshot(args.name)
+    elif args.command == "knn-compare":
+        knn_compare(args.before, args.after)
+    elif args.command == "embed":
         embed()
     elif args.command == "index-keyword":
         index_keyword()
     elif args.command == "index-vectors":
-        index_vectors()
+        index_vectors(args.acl)
     elif args.command == "report":
         retrieval_report(args.split)
     elif args.command == "losses":

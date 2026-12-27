@@ -80,6 +80,7 @@ class Retriever:
             self.rewriter = Rewriter()
         self.last_rewrite: tuple[list[str], str] = ([], "")  # (queries, error) of the last search
         self.client = connect()
+        self.corpus = corpus
         if corpus == "full":
             from enterprise_qa import full_corpus
 
@@ -113,7 +114,7 @@ class Retriever:
         if self.permissions is None:
             chunk_docs = {i: c.doc_id for i, c in self.chunks.items()}
             self.permissions = connect_permissions(
-                self.client, self.keyword, self.vector, chunk_docs
+                self.client, self.keyword, self.vector, chunk_docs, self.corpus
             )
         return self.permissions.scope(user)
 

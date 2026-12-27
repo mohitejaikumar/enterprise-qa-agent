@@ -46,6 +46,7 @@ With no user, retrieval runs exactly as before: the same indices and request bod
 import argparse
 import hashlib
 import json
+import random
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -88,14 +89,34 @@ class AclFile(BaseModel):
     users: list[str]  # every person the company has: whoever appears in a doc or a group
 
 
-def path() -> Path:
-    return load_config().paths.cache / "acl" / "acl.json"
+CORPORA = ("subset", "full")
 
 
-def load() -> AclFile:
-    if not path().exists():
-        raise StaleIndex(f"{path()} is missing: run `python -m enterprise_qa.acl build`")
-    return AclFile.model_validate_json(path().read_text())
+def path(corpus: str = "subset") -> Path:
+    name = "acl.json" if corpus == "subset" else f"acl-{corpus}.json"
+    return load_config().paths.cache / "acl" / name
+
+
+def load(corpus: str = "subset") -> AclFile:
+    if not path(corpus).exists():
+        raise StaleIndex(
+            f"{path(corpus)} is missing: run `python -m enterprise_qa.acl build --corpus {corpus}`"
+        )
+    return AclFile.model_validate_json(path(corpus).read_text())
+
+
+def corpus_chunks(corpus: str):
+    """The chunks of a corpus and its keyword and vector index names."""
+    from enterprise_qa.chunking import load_chunks
+    from enterprise_qa.meta_eval import BASE
+    from enterprise_qa.stack_eval import PRECISION
+
+    if corpus == "full":
+        from enterprise_qa import full_corpus
+
+        return (load_chunks(full_corpus.FULL), full_corpus.keyword_index_name(),
+                full_corpus.vector_index_name())  # fmt: skip
+    return load_chunks(BASE), f"chunks-{BASE}-meta", f"vectors-{BASE}-{PRECISION}"
 
 
 # --------------------------------------------------------------------------- derivation
@@ -319,17 +340,19 @@ def set_exact_threshold(client, vector: str) -> None:
     print(f"{vector}: {EXACT_SETTING} = {value:,}")
 
 
-def connect_permissions(client, keyword: str, vector: str, chunk_docs: Mapping[str, str]):
+def connect_permissions(
+    client, keyword: str, vector: str, chunk_docs: Mapping[str, str], corpus: str = "subset"
+):
     """Permissions for the Retriever, after checking that the indices match the ACL file."""
     want = load_config().acl.exact_below
     if (have := exact_threshold(client, vector)) != want:
         raise StaleIndex(
             f"{vector}: exact filtered search below {have}, config {want}: run `acl index`"
         )
-    acl = load()
+    acl = load(corpus)
     side = side_index(keyword)
     if not client.indices.exists(index=side):
-        raise StaleIndex(f"{side} is missing: run `python -m enterprise_qa.acl index`")
+        raise StaleIndex(f"{side} is missing: run `acl index --corpus {corpus}`")
     if (built := index_version(client, side)) != acl.version:
         raise StaleIndex(f"{side} was built from ACL {built}, the file is {acl.version}")
     if (count := client.count(index=side)["count"]) != len(chunk_docs):
@@ -343,6 +366,10 @@ def connect_permissions(client, keyword: str, vector: str, chunk_docs: Mapping[s
 # --------------------------------------------------------------------------- CLI
 
 
+SHARE_USERS_ALL = 25_000  # up to this many users, every one's share is counted
+SHARE_SAMPLE = 2_000  # above it, a seeded sample
+
+
 def coverage(acl: AclFile, chunk_docs: Mapping[str, str], sources: Mapping[str, str]) -> dict:
     """What `build` reports: rule counts per source, ACL sizes, group sizes, access breadth."""
     by_source: dict[str, Counter] = defaultdict(Counter)
@@ -352,9 +379,12 @@ def coverage(acl: AclFile, chunk_docs: Mapping[str, str], sources: Mapping[str, 
     nobody = [d for d, ps in acl.docs.items() if not ps]
     perms = Permissions(acl, chunk_docs)
     chunk_count = Counter(chunk_docs.values())
+    users = acl.users
+    if len(users) > SHARE_USERS_ALL:  # the full corpus: 97K users, each a set of ~200K docs
+        users = sorted(random.Random(0).sample(users, SHARE_SAMPLE))
     shares = sorted(
         sum(chunk_count[d] for d in perms.docs(perms.principals(u))) / len(chunk_docs)
-        for u in acl.users
+        for u in users
     )
     sizes = sorted(len(us) for us in acl.groups.values())
 
@@ -371,44 +401,58 @@ def coverage(acl: AclFile, chunk_docs: Mapping[str, str], sources: Mapping[str, 
         "group_size": {"min": sizes[0], "p50": pct(sizes, 50), "max": sizes[-1]},
         "rules": {s: dict(c.most_common()) for s, c in sorted(by_source.items())},
         "chunk_share_per_user": {f"p{p}": pct(shares, p) for p in (1, 10, 50, 90, 99)}
-        | {"min": shares[0], "max": shares[-1]},
+        | {"min": shares[0], "max": shares[-1], "users": len(users)},
     }
 
 
-def build() -> AclFile:
-    from enterprise_qa.chunking import load_chunks
+def build(corpus: str = "subset") -> AclFile:
+    """An ACL per document of the corpus; on the full corpus groups hold everyone of a container
+    across all 512K documents, so its ACL file is separate from the subset's."""
     from enterprise_qa.eval_sets import load_subset
-    from enterprise_qa.meta_eval import BASE
     from enterprise_qa.parsing.run import iter_parsed
 
-    docs = list(iter_parsed(load_subset()))
-    acl = derive(docs, load_config().acl)
-    if path().exists() and load().version == acl.version:
-        print(f"{path()} is up to date (version {acl.version})")
+    sources: dict[str, str] = {}
+
+    def docs():
+        for d in iter_parsed(load_subset() if corpus == "subset" else None):
+            sources[d.doc_id] = d.source
+            yield d
+
+    acl = derive(docs(), load_config().acl)
+    out = path(corpus)
+    if out.exists() and load(corpus).version == acl.version:
+        print(f"{out} is up to date (version {acl.version})")
     else:
-        path().parent.mkdir(parents=True, exist_ok=True)
-        path().write_text(acl.model_dump_json() + "\n")
-        print(f"wrote {path()} (version {acl.version})")
-    chunk_docs = {c.chunk_id: c.doc_id for c in load_chunks(BASE)}
-    report = coverage(acl, chunk_docs, {d.doc_id: d.source for d in docs})
-    (path().parent / "coverage.json").write_text(json.dumps(report, indent=2) + "\n")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(acl.model_dump_json() + "\n")
+        print(f"wrote {out} (version {acl.version})")
+    chunks, _, _ = corpus_chunks(corpus)
+    chunk_docs = {c.chunk_id: c.doc_id for c in chunks}
+    report = coverage(acl, chunk_docs, sources)
+    name = "coverage.json" if corpus == "subset" else f"coverage-{corpus}.json"
+    (out.parent / name).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
     return acl
 
 
-def index() -> None:
+def index(corpus: str = "subset") -> None:
     """The BM25 side index (text plus `acl`, rebuilt if the ACL changed); the vector index's
     exact-search threshold for filtered queries."""
     from opensearchpy.helpers import streaming_bulk
 
     from enterprise_qa.bm25 import INDEX_BODY, connect
-    from enterprise_qa.chunking import load_chunks
-    from enterprise_qa.meta_eval import BASE, headers, with_header
-    from enterprise_qa.stack_eval import PRECISION
+    from enterprise_qa.meta_eval import headers, with_header
 
-    acl, chunks, heads = load(), load_chunks(BASE), headers()
-    client, name = connect(), side_index(f"chunks-{BASE}-meta")
-    set_exact_threshold(client, f"vectors-{BASE}-{PRECISION}")
+    acl = load(corpus)
+    chunks, keyword, vector = corpus_chunks(corpus)
+    if corpus == "full":
+        from enterprise_qa.full_corpus import full_headers
+
+        heads = full_headers()
+    else:
+        heads = headers()
+    client, name = connect(), side_index(keyword)
+    set_exact_threshold(client, vector)
     if client.indices.exists(index=name):
         if index_version(client, name) == acl.version and client.count(index=name)["count"] == len(
             chunks
@@ -424,6 +468,7 @@ def index() -> None:
             "properties": {**mappings["properties"], FIELD: {"type": "keyword"}},
         },
     }
+    body["settings"] = {"index": {**INDEX_BODY["settings"]["index"], "refresh_interval": "-1"}}
     client.indices.create(index=name, body=body)
     actions = (
         {
@@ -433,20 +478,20 @@ def index() -> None:
         }
         for c in chunks
     )
-    for _ in streaming_bulk(client, actions, chunk_size=2_000):
+    for _ in streaming_bulk(client, actions, chunk_size=2_000, request_timeout=600):
         pass  # raises on any failure
-    client.indices.refresh(index=name)
+    client.indices.put_settings(index=name, body={"index": {"refresh_interval": "1s"}})
+    client.indices.refresh(index=name, request_timeout=3600)
+    client.indices.forcemerge(index=name, max_num_segments=1, request_timeout=7200)
     if (count := client.count(index=name)["count"]) != len(chunks):
         raise SystemExit(f"{name} holds {count:,} chunks, expected {len(chunks):,}")
     print(f"{name}: {count:,} chunks, ACL {acl.version}")
 
 
-def show(user: str) -> None:
-    from enterprise_qa.chunking import load_chunks
-    from enterprise_qa.meta_eval import BASE
-
-    acl = load()
-    perms = Permissions(acl, {c.chunk_id: c.doc_id for c in load_chunks(BASE)})
+def show(user: str, corpus: str = "subset") -> None:
+    acl = load(corpus)
+    chunks, _, _ = corpus_chunks(corpus)
+    perms = Permissions(acl, {c.chunk_id: c.doc_id for c in chunks})
     principals = perms.principals(user)
     docs = perms.docs(principals)
     print(f"{user}: {len(principals)} principals, {len(docs):,} of {len(acl.docs):,} documents")
@@ -457,17 +502,19 @@ def show(user: str) -> None:
 def main(argv: Sequence[str] | None = None) -> None:
     cli = argparse.ArgumentParser(description="per-user permissions at retrieval time")
     commands = cli.add_subparsers(dest="command", required=True)
-    commands.add_parser("build", help="derive an ACL per document")
-    commands.add_parser("index", help="build the BM25 side index with an acl field")
+    build_cli = commands.add_parser("build", help="derive an ACL per document")
+    index_cli = commands.add_parser("index", help="build the BM25 side index with an acl field")
     who = commands.add_parser("show", help="a user's principals and documents")
     who.add_argument("user")
+    for sub in (build_cli, index_cli, who):
+        sub.add_argument("--corpus", default="subset", choices=CORPORA)
     args = cli.parse_args(argv)
     if args.command == "build":
-        build()
+        build(args.corpus)
     elif args.command == "index":
-        index()
+        index(args.corpus)
     else:
-        show(args.user)
+        show(args.user, args.corpus)
 
 
 if __name__ == "__main__":

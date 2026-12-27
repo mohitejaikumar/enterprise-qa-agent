@@ -137,8 +137,16 @@ def opensearch_body(precision: str) -> dict:
 
 
 def load_opensearch(
-    chunks, sources, vectors, strategy: str = SUBSET_STRATEGY, precisions=PRECISIONS
+    chunks,
+    sources,
+    vectors,
+    strategy: str = SUBSET_STRATEGY,
+    precisions=PRECISIONS,
+    acl=None,
 ) -> dict:
+    """Load vectors into a fresh HNSW index per precision. With `acl` (an acl.AclFile), every
+    chunk also carries its document's principals in an `acl` keyword field, and the mapping
+    records the ACL version (D33: filtered k-NN by field, not by an id list)."""
     from opensearchpy.helpers import streaming_bulk
 
     from enterprise_qa.bm25 import connect
@@ -148,13 +156,18 @@ def load_opensearch(
     for precision in precisions:
         index = opensearch_index(precision, strategy)
         client.indices.delete(index=index, ignore_unavailable=True)
-        client.indices.create(index=index, body=opensearch_body(precision))
+        body = opensearch_body(precision)
+        if acl is not None:
+            body["mappings"]["properties"]["acl"] = {"type": "keyword"}
+            body["mappings"]["_meta"] = {"acl_version": acl.version}
+        client.indices.create(index=index, body=body)
         start = time.perf_counter()
         actions = (
             {
                 "_index": index,
                 "_id": c.chunk_id,
-                "_source": {"source": s, "embedding": v.tolist()},
+                "_source": {"source": s, "embedding": v.tolist()}
+                | ({"acl": acl.docs[c.doc_id]} if acl is not None else {}),
             }
             for c, s, v in zip(chunks, sources, vectors, strict=True)
         )
