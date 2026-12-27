@@ -1630,3 +1630,25 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - Hidden, partial → wrong full, `qst_0013` (basic): with the gold document removed, it now states another document's rotation plan as the answer.
 - Hidden, partial → wrong full, `qst_0026` (basic): an hours-long rollback window from a same-topic document, where the gold says tens of minutes.
 - Turned wrong (normal), `qst_0044`, `qst_0175`, `qst_0373`: committed to one of the competing blocks, the wrong one.
+
+### E47. Is the judge too strict on hedged answers? The owner's labels on 30 (2026-12-27, `d0a42bf`, `hedge_labels`, `judge agree`, dev only)
+
+- **Question:** E43-E46 count hedged answers as wrong. Is that the judge, or would a person agree?
+- **Config:** E41's answers (D34 retrieval, plain prompt, Haiku). 54 of the 282 are hedged: the answer's own text says the matter is unconfirmed, unclear, conflicting or not settled, and every gold document was in the context. The judge (gpt-6-luna) passed 36 and failed 18. The owner labelled correctness on all 18 it failed and 12 of the 36 it passed (seeded), shuffled, on a page showing the question, the gold answer and our answer, and no verdict (`calibration/labels-hedged.md`).
+- **Cost:** $0.
+- **Takeaway:** the judge is somewhat strict on hedged answers, not badly. It agrees with the owner on 24 of 30 (0.80, 0.63 to 0.90; kappa 0.61), against 27 of 30 on E2's baseline answers. 5 of the 18 it failed the owner calls correct (28%); 1 of the 12 it passed the owner calls wrong. Scaled to all 54 hedged answers, about 5 too many are failed and about 3 too many passed, so E41's correctness would be about 0.72-0.73 by the owner's reading instead of 0.716. The hedging still costs most of what E43 found; the judge accounts for a small part.
+
+| Hedged answers (owner's labels) | Owner: correct | Owner: wrong |
+| --- | ---: | ---: |
+| Judge: correct (12 of 36) | 11 | 1 |
+| Judge: wrong (all 18) | 5 | 13 |
+
+- The 5 false rejects are answers that give the gold fact and then add a caveat: "no single default" (`qst_0128`, `qst_0272`), doubt about a flag (`qst_0189`), "not described as overdue" (`qst_0225`), an unresolved caveat (`qst_0348`). The judge reads the caveat as a conflict with the gold answer; the owner reads it as a caveat.
+- **What it changes in E46:** of the 16 answers the commit rule turned right, 5 are labelled. The owner had already called 3 of them correct (`qst_0128`, `qst_0272`, `qst_0348`); only 2 were real fixes. Part of E46's +3.2 points on normal questions is the judge's strictness, which strengthens D36.
+
+**Examples:**
+- False reject, `qst_0128` (basic): gives the gold window, then lists other windows and says there is no single standard.
+- False reject, `qst_0225` (semantic): right owners and due dates, plus "the questionnaires are not described as overdue".
+- False accept, `qst_0216`: the judge accepts a provisional cadence beside the requested rhythm; the owner does not.
+- Agreed wrong, `qst_0430` (conflicting_info): concludes Hosted BYOK is not supported, against the gold answer.
+- Agreed wrong, `qst_0403` (constrained): right cadence and TTL, but says the sources do not settle the resume format.

@@ -425,7 +425,7 @@ Gates A-G are open until eval numbers exist.
   On the subset's dev run with S2 (E28), S2 called only 2 of the 13 hedged wrong answers "sufficient"; it saw the same conflict ("candidates" 5, "versions" 5), so gating the commit rule on S2 would reach few of them.
 - **Choice:** keep the served system (D34 retrieval, S2 with the candidates route, plain answers, quotes), by the owner. Correctness work on the full corpus stops here; the trade-off is written down in the README's Known limits.
 - **Why:** the hedging that costs correctness is the behaviour that keeps answers partial when the evidence is missing. Every change tried moved along that trade-off; none moved it.
-- **Open:** whether the judge is too strict on hedged answers (README, Known limits). The 30 hand labels predate the final system.
+- **Judge checked (E47):** on 30 hedged dev answers the owner labelled, the judge fails 5 of 18 that the owner calls correct and passes 1 of 12 the owner calls wrong: somewhat strict, about +1 point of correctness by the owner's reading. Three of the commit rule's 16 gains (E46) were such false rejects, so its real gain is smaller still.
 - **Consequences:** README Known limits; the test numbers stay those of E42.
 
 ## Open
