@@ -4,7 +4,7 @@ Ask a question about a company's internal knowledge and get an answer whose sent
 
 The company is simulated: [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench) has 511,962 documents from nine tools (Slack, Gmail, Jira, Confluence and others) and 500 questions with reference answers.
 
-**Status:** complete. The evaluation harness, ingestion, the retrieval stack (hybrid search, metadata, a reranker), answers with enforced citations, a streaming web app and load tests are built and measured on a 50K-document subset, on one laptop. The chosen stack was then re-run on all 511,962 documents (E37, below); the app still serves the subset. It is intentionally not deployed: the aim was to build it correctly and learn from measuring it (D32).
+**Status:** complete. The evaluation harness, ingestion, the retrieval stack (hybrid search, metadata, a reranker), answers with enforced citations, a streaming web app and load tests are built and measured on a 50K-document subset, on one laptop. The chosen stack was then re-run on all 511,962 documents (E37, below), and two retrieval changes chosen on that corpus's dev questions, query rewriting and a deeper rerank, were added (D34, E42); the app still serves the subset. It is intentionally not deployed: the aim was to build it correctly and learn from measuring it (D32).
 
 ## How it works today
 
@@ -126,11 +126,13 @@ The chosen stack, unchanged, on every document: 2,131,547 chunks, a 4.5 GB HNSW 
 | Test | Corpus | Recall@10 | MRR | Correctness | Citation precision | Retrieval P99 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | Phase 0: BM25 top 5 documents (E1, E6) | full | 0.714 | 0.614 | 0.580 | 0.961 | – |
-| **Chosen stack and answer pipeline (E37)** | full | **0.835** | **0.827** | **0.665** | 0.924 | 4.1 s |
+| Chosen stack and answer pipeline (E37) | full | 0.835 | 0.827 | 0.665 | 0.924 | 4.1 s |
+| **+ query rewriting, rerank top 300 (D34, E42)** | full | **0.874** | **0.864** | **0.705** | 0.929 | 9.9 s |
 | Same, 50K subset (E16, E30) | subset | 0.956 | 0.955 | 0.815 | 0.943 | 3.7 s |
 
 - **The stack's own gain, measured:** recall@10 +0.121 (+0.069 to +0.176) and correctness +0.085 (+0.020 to +0.150), paired on the same questions. On the subset, part of the correctness gain had come from fewer distractors; the projection made before this run (+0.075 from the search) was close.
 - **What the full corpus costs:** 12 points of recall@10 and 15 of correctness against the subset. The loss is on reworded (semantic recall@10 0.92 → 0.62) and project questions, where another document on the same topic now ranks first. Retrieval P99 grows by 0.35 s, mostly in the vector search.
+- **Fixing it on the full corpus (D34):** most lost gold documents never reached the reranker (E37: 23 of 287 on test outside the fused top 300). Claude Haiku now writes two or three extra search queries in a document's own words, every query is searched and fused, and the reranker reads the fused top 300 instead of 100. Chosen on dev (recall@10 +0.065, correctness +0.064, E40-E41), then run once on test: recall@10 +0.039 (+0.016 to +0.069) and correctness +0.040 (−0.005 to +0.090) over E37; +0.125 (+0.055 to +0.190) correctness over Phase 0. Reworded questions gain most (test correctness 0.42 → 0.54). The cost is time: retrieval P99 9.9 s with the steps in sequence. Metadata headers in the answer's blocks did not help (E39).
 - Run it: `python -m enterprise_qa.full_corpus embed`, `index-keyword`, `index-vectors`, then `retrieve run --split test --corpus full` and `full_corpus report --split test`.
 
 ### Phase 4: the app and latency under load

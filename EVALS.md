@@ -26,7 +26,9 @@ On the 188 test questions the last row (E15's stack) scores 0.955 recall@10 and 
 
 **Full corpus, test** (E37, all 511,962 documents, same stack): recall@10 Phase 0 BM25 0.714 → **0.835**, MRR 0.614 → **0.827**; answer correctness E6 0.580 → **0.665** (paired +0.085, +0.020 to +0.150), citation precision 0.924, faithfulness 0.861. The subset scores about 12 points higher on recall@10 and 15 on correctness.
 
-**Latency under load** (real APIs, laptop, 50K-subset index): E32, A3, 24 users, 2.56 questions/s, ttft P99 9.5 s, total P99 24.4 s. Our server alone, paid APIs faked: 16.3 questions/s at 160 users (E34).
+**Full corpus, test, D34 stack** (E42: query rewriting + rerank top 300): recall@10 BM25 0.714 → **0.874** (+0.161), MRR 0.614 → **0.864**; correctness E6 0.580 → **0.705** (paired +0.125, +0.055 to +0.190), +0.040 over E37 (−0.005 to +0.090); citation precision 0.929, faithfulness 0.856. Retrieval P99 9.9 s in a sequential run (E37 4.1 s).
+
+**Latency under load** (real APIs, laptop, 50K-subset index, stack before D34): E32, A3, 24 users, 2.56 questions/s, ttft P99 9.5 s, total P99 24.4 s. Our server alone, paid APIs faked: 16.3 questions/s at 160 users (E34).
 
 **Answers** (dev split, 300 questions, judged by gpt-6-luna)
 
@@ -1482,3 +1484,41 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - Turned right, `qst_0051` (basic): the served answer left out three of the logged fields.
 - Turned wrong, `qst_0053` (basic): right allowlist and caps, then conflicting alternative limits from the extra same-topic documents.
 - Turned wrong, `qst_0061` (basic): right approach, then a conflicting claim about the default.
+
+### E42. The D34 stack on the test split, full corpus (2026-12-27, `dfa9758`)
+
+- **Config:** D34 (`[retrieval] rewrite = true, rerank_depth = 300`), otherwise E37's pipeline: `retrieve run --split test --corpus full` (one question at a time, steps in sequence), answers, S2, candidates route, quotes (`citing attach`), `judge run` with all metrics (gpt-6-luna). 200 test questions, run once; nothing was changed after seeing them.
+- **Cost:** Voyage about 29.5M rerank tokens, about $0.59 in the ledger (Voyage $12.56 of $13). Anthropic: rewrites about $0.02, answers $0.23, S2 $0.25, quotes $0.17. OpenAI judging about $0.69.
+- **Takeaway:** retrieval on test confirms dev: recall@10 +0.039 (+0.016 to +0.069) over E37, and +0.161 over Phase 0's BM25 on the same corpus. Correctness 0.705, +0.125 (+0.055 to +0.190) over E6; over E37 +0.040 (−0.005 to +0.090), smaller than dev's +0.064 and not clear of zero on 200 questions. Retrieval time more than doubles in this sequential run.
+
+**Retrieval** (188 test questions with gold documents):
+
+| Run, test, full corpus | Recall@10 | MRR | Facts in 5,000 | Gold docs: top 10 / reranked below 10 / fused 101-300 / not in top 300 |
+| --- | ---: | ---: | ---: | --- |
+| Phase 0 BM25, whole documents (E1) | 0.714 | 0.614 | – | – |
+| E37 stack | 0.835 | 0.827 | 0.793 | 232 / 22 / 10 / 23 |
+| **D34 stack** | **0.874** | **0.864** | **0.829** | 242 / 20 / 6 / 19 |
+
+- Paired, D34 − E37: recall@10 +0.039 (+0.016 to +0.069), MRR +0.037 (+0.014 to +0.066), facts in 5,000 +0.036 (+0.012 to +0.065). D34 − BM25: recall@10 +0.161 (+0.105 to +0.220), MRR +0.251 (+0.192 to +0.313).
+- Recall@10 by type, E37 → D34: semantic 0.620 → 0.720 (50), intra_document_reasoning 0.938 → 1.000, completeness 0.866 → 0.902, basic 0.929 → 0.943, project_related 0.720 → 0.728; the rest unchanged.
+- Rewrites: 2.8 queries per question on average, 0 failures. Rerank input 147.6K tokens per question.
+- Retrieval latency (ms, P50 / P95 / P99, steps in sequence, laptop): rewrite 1,347 / 1,876 / 2,082; embed 447 / 1,368 / 1,755; BM25 392 / 790 / 947; k-NN 531 / 2,492 / 3,631; rerank 1,334 / 3,657 / 4,742; **total 4,631 / 8,559 / 9,885** (E37: 1,906 / 3,565 / 4,095). The app runs the question's searches during the rewrite call and the searches of each query at once; that path was not timed.
+
+**Answers** (200 test questions):
+
+| Run, test, full corpus | Correctness | Completeness | Faithfulness | Citation precision | Citation recall | Claims with a citation | Quotes word for word |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| E6, BM25 top 5 documents | 0.580 | – | 0.889 | 0.961 | 0.776 | – | – |
+| E37 | 0.665 | 0.686 | 0.861 | 0.924 | 0.712 | 80.7% | 93.3% |
+| **E42, D34** | **0.705** (0.640 to 0.770) | 0.711 | 0.856 | 0.929 | 0.713 | 80.5% (1,279 / 1,588) | 94.4% (1,586 / 1,680) |
+
+- Paired correctness: E42 − E6 **+0.125 (+0.055 to +0.190)**; E42 − E37 +0.040 (−0.005 to +0.090), 16 answers turned right and 8 wrong. Every gold document in the context: 146 → 153 questions.
+- By type, E37 → E42: semantic 0.420 → 0.540 (50), intra_document_reasoning 0.625 → 0.812 (16), miscellaneous 1.000 → 0.875 (8); all others unchanged.
+- Outcomes: full 122, partial 61, declined 9, marker 8. Wrong answers to the 8 unanswerable questions: 0.
+
+**Examples** (E37 → E42):
+- Turned right, `qst_0068` (basic): E37 denied that a batching wait time was defined; E42 gives it.
+- Turned right, `qst_0188` (semantic, a recruiting email): E37 listed other dates; E42 gives the proposed 4 and 18 January starts. Its gold document was at rank 22 in E37.
+- Turned right, `qst_0135` (basic): E37 recommended the wrong step after a demotion.
+- Turned wrong, `qst_0116` (basic): gives 90 days but also offers 30 days as a competing duration.
+- Turned wrong, `qst_0136` (basic): right mitigation, plus a drain-timeout change from another document.
