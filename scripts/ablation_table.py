@@ -6,7 +6,11 @@ Costs $0: no API is called and no answer or verdict is made. It reads
 - retrieval rankings: data/cache/{stack,rerank,metadata,retrieve,retrieval}/ (E1, E7, E12-E17),
 - answers and the judge's cached verdicts: data/cache/answers/, data/cache/judgements/calls/,
   reassembled with `judge.assemble`, which only reads the cache (E5, E6, E17-E30),
-- the server's request log: data/logs/app-requests.jsonl (E31, E32).
+- the server's request log: data/logs/app-requests.jsonl (E31, E32),
+- full-corpus rankings, answers and verdicts: data/cache/retrieve/full-*, data/cache/answers/full-*
+  (E37-E46), and the HyDE lists (E44),
+- calibration/: the owner's labels and the planted citation errors, scored against the judge's
+  call cache (E2, E4, E47).
 
 Per-question scores go to data/cache/metrics/ablation-*.json, so a rerun only formats tables;
 `--refresh` scores again. Every interval is a 95% percentile bootstrap over questions. A delta
@@ -15,7 +19,7 @@ cancels. Pooled metrics (faithfulness, citation precision and recall) are resamp
 of sums, the way the judge reports them. Latency percentiles come from different requests, so
 their differences are resampled unpaired.
 
-Dev rows choose things; test rows are the end-of-phase runs (E6, E12, E16, E30), shown only as
+Dev rows choose things; test rows are the end-of-phase runs (E6, E12, E16, E30, E37, E42), shown as
 totals, and nothing here is chosen on them.
 """
 
@@ -291,6 +295,159 @@ def retrieval_table(
     return _table(head, rows)
 
 
+# ---------------------------------------------------------------- full corpus retrieval
+
+
+@dataclass(frozen=True)
+class FullRun:
+    key: str
+    label: str
+    source: str
+    path: Path
+    base: str | None = None
+    docs: bool = False  # a ranking of whole documents (E1), so no facts in 5,000
+
+
+def full_retrieval_runs(split: str) -> list[FullRun]:
+    """All 511,962 documents, 2.1M chunks of `blocks-400-extras-full` (E37-E42)."""
+    r = root() / "retrieve"
+    runs = [
+        FullRun("bm25", "Phase 0 BM25, whole documents", "E1",
+                root() / "retrieval" / "bm25-full.jsonl", docs=True),
+        FullRun("e37", "Chosen 50K stack, unchanged (rerank top 100)", "E37",
+                r / f"full-{split}.jsonl", "bm25"),
+    ]  # fmt: skip
+    if split == "dev":
+        runs += [
+            FullRun("rerank300", "+ rerank the fused top 300", "E40",
+                    r / "full-dev-rerank300.jsonl", "e37"),
+            FullRun("rewrite", "+ query rewriting, 2-3 Haiku queries (rerank top 100)", "E38",
+                    r / "full-dev-rewrite.jsonl", "e37"),
+            FullRun("weighted", "Side: rewriting, the question holds half the vote", "E40",
+                    r / "full-dev-rewrite-weighted.jsonl", "rewrite"),
+            FullRun("d34", "Rewriting + rerank top 300 (**D34, served**)", "E40",
+                    r / "full-dev-rewrite-rerank300.jsonl", "e37"),
+        ]  # fmt: skip
+    else:
+        runs.append(FullRun("d34", "Rewriting + rerank top 300 (**D34, served**)", "E42",
+                            r / "full-test-rewrite-rerank300.jsonl", "e37"))  # fmt: skip
+    return runs
+
+
+def score_full_retrieval(split: str) -> dict[str, dict[str, dict[str, float]]]:
+    from enterprise_qa.full_corpus import FULL
+
+    scorer = Scorer(FULL, GOLD_TEXT, split)
+    out: dict[str, dict[str, dict[str, float]]] = {}
+    for run in full_retrieval_runs(split):
+        if run.docs:
+            docs = _doc_rankings(run.path)
+            out[run.key] = {
+                q.question_id: {
+                    m: score_docs(docs[q.question_id], q.gold_doc_ids, (5, 10))[m]
+                    for m in ("recall@10", "mrr")
+                }
+                for q in scorer.questions
+            }
+            continue
+        chunks = _chunk_rankings(run.path)
+        rows = scorer.score({q.question_id: chunks[q.question_id] for q in scorer.questions})
+        out[run.key] = {q: {m: s[m] for m in RETRIEVAL_METRICS} for q, s in rows.items()}
+    return out
+
+
+def full_retrieval_table(
+    split: str,
+    scores: Mapping[str, Mapping[str, Mapping[str, float]]],
+    subset: Mapping[str, Mapping[str, Mapping[str, float]]],
+    boot: Bootstrap,
+) -> str:
+    runs = {r.key: r for r in full_retrieval_runs(split)}
+    ids = sorted(scores["e37"])
+    head = ["Config, full corpus", "n"]
+    for m in RETRIEVAL_METRICS:
+        head += [_metric_label(m), "Δ (95% paired)"]
+    head += ["Compared with", "Source"]
+
+    def pairs(key: str, m: str, table: Mapping[str, Any] = scores) -> list[Pair] | None:
+        if m not in table[key][ids[0]]:
+            return None
+        return [(table[key][q][m], 1.0) for q in ids]
+
+    rows = []
+    for key, run in runs.items():
+        cells = [run.label, str(len(ids))]
+        for m in RETRIEVAL_METRICS:
+            mine = pairs(key, m)
+            theirs = pairs(run.base, m) if run.base else None
+            cells.append(f"{boot.one(mine).mean:.3f}" if mine else "–")
+            cells.append(_delta(boot.paired(mine, theirs)) if mine and theirs else "–")
+        cells += [runs[run.base].label.split(",")[0] if run.base else "–", run.source]
+        rows.append(cells)
+    total = ["**Total: D34 minus Phase 0 BM25**", str(len(ids))]
+    for m in RETRIEVAL_METRICS:
+        mine, theirs = pairs("d34", m), pairs("bm25", m)
+        total += ["", _delta(boot.paired(mine, theirs)) if mine and theirs else "–"]
+    rows.append([*total, "BM25", f"E1 → {runs['d34'].source}"])
+    gap = ["Same 50K stack, full corpus minus subset (E37 − served)", str(len(ids))]
+    for m in RETRIEVAL_METRICS:
+        mine, theirs = pairs("e37", m), pairs("served", m, subset)
+        gap += ["", _delta(boot.paired(mine, theirs)) if mine and theirs else "–"]
+    rows.append([*gap, "subset", "E17/E30 → E37"])
+    return _table(head, rows)
+
+
+def hyde_shares() -> dict[str, list[float]]:
+    """E44: share of each question's gold documents inside the fused top 300 (no rerank was
+    run), D34's cached run against each HyDE variant, dev."""
+    from enterprise_qa.full_retrieval_eval import (
+        HYDE_VARIANTS,
+        Lists,
+        depth_path,
+        hyde_fused,
+        hyde_lists_path,
+        read_rows,
+    )
+    from enterprise_qa.stack_eval import split_questions
+
+    lists = read_rows(hyde_lists_path(), Lists)
+    served = _chunk_rankings(depth_path(300, "rewrite"))
+    questions = [q for q in split_questions("dev") if q.question_id in lists]
+
+    def share(ids: Sequence[str], gold: Sequence[str]) -> float:
+        docs = {c.split("#")[0] for c in ids}
+        return sum(g in docs for g in gold) / len(gold)
+
+    out = {"d34": [share(served[q.question_id], q.gold_doc_ids) for q in questions]}
+    for v in HYDE_VARIANTS[:3]:  # "d34" rebuilds D34's own lists: a check, not a variant
+        out[v] = [share(hyde_fused(lists[q.question_id].lists, v), q.gold_doc_ids)
+                  for q in questions]  # fmt: skip
+    return out
+
+
+def hyde_table(shares: Mapping[str, Sequence[float]], boot: Bootstrap) -> str:
+    labels = {"d34": "D34 (rewriting, question for k-NN)",
+              "replace": "HyDE passage replaces the question's k-NN vector",
+              "replace-query": "Same, passage embedded as a query",
+              "add": "HyDE passage added as one more k-NN list"}  # fmt: skip
+    base = [(x, 1.0) for x in shares["d34"]]
+    rows = []
+    for key, values in shares.items():
+        mine = [(x, 1.0) for x in values]
+        up = sum(a > b for a, b in zip(values, shares["d34"], strict=True))
+        down = sum(a < b for a, b in zip(values, shares["d34"], strict=True))
+        rows.append([
+            labels[key], str(len(values)), f"{boot.one(mine).mean:.3f}",
+            str(sum(x == 0 for x in values)),
+            "–" if key == "d34" else _delta(boot.paired(mine, base)),
+            "–" if key == "d34" else f"{up} / {down}", "E40" if key == "d34" else "E44",
+        ])  # fmt: skip
+    head = ["Dev, full corpus", "n", "Gold share in fused top 300",
+            "Questions with none there", "Δ vs D34 (95% paired)", "Questions up / down",
+            "Source"]  # fmt: skip
+    return _table(head, rows)
+
+
 # ---------------------------------------------------------------- answers
 
 
@@ -302,12 +459,15 @@ class AnswerRun:
     split: str
     stem: str  # answers file stem in data/cache/answers
     context_stem: str | None = None  # whose context-recall run gives chunk-level refusals
+    gold_only: bool = False  # scored on the questions with gold documents only (282 on dev)
 
 
 E17 = "dev-dev-claude-haiku-5-5-low-b5000-d5544e4f9a"
 HIDDEN_R1 = "dev-hiddenall-dev-claude-haiku-5-5-low-b5000-012d4223e6"
 HIDDEN_R2 = "dev-hiddenall-r2-dev-claude-haiku-5-5-low-b5000-012d4223e6"
 TEST = "test-test-claude-haiku-5-5-low-b5000-6319b37e38"
+FULL_E37 = "full-dev-dev-claude-haiku-5-5-low-b5000-5e7ab69851"  # E39 plain, E37 retrieval
+FULL_D34 = "full-dev-rewrite-rerank300"
 
 ANSWER_RUNS = [
     AnswerRun("E5", "BM25 top 5 whole documents, full corpus (E5 prompt)", "E5", "dev",
@@ -354,6 +514,31 @@ ANSWER_RUNS = [
     AnswerRun("E30plain", "Phase 2 chunks, plain answer (no S2 route)", "E30", "test", TEST),
     AnswerRun("E30", "Final pipeline: chunks + S2 candidates + A+D quotes", "E30", "test",
               f"{TEST}-candidates-attach"),
+    # full corpus (E37-E46); plain answers have correctness and completeness only
+    AnswerRun("F39", "E37 retrieval, plain answer (title-only blocks)", "E39", "dev", FULL_E37),
+    AnswerRun("F39M", "+ metadata header in each block", "E39", "dev",
+              "full-dev-meta-dev-claude-haiku-5-5-low-b5000-5e7ab69851"),
+    AnswerRun("F39g", "E37 retrieval, plain answer", "E39", "dev", FULL_E37, gold_only=True),
+    AnswerRun("F41", "D34 retrieval (rewriting + rerank 300), same answer", "E41", "dev",
+              f"{FULL_D34}-dev-claude-haiku-5-5-low-b5000-d1f7c9d78c", gold_only=True),
+    AnswerRun("F45", "D34 + Claude Sonnet 5.6 as the answer model", "E45", "dev",
+              f"{FULL_D34}-dev-claude-sonnet-5-6-low-b5000-221daa72d9", gold_only=True),
+    AnswerRun("F46", "D34 + rule to commit to the answer a block states", "E46", "dev",
+              f"{FULL_D34}-dev-claude-haiku-5-5-low-b5000-markers-commit-4845b28ea2",
+              gold_only=True),
+    AnswerRun("FH1", "Hidden evidence r1, D34, plain answer", "E46", "dev",
+              f"{FULL_D34}-hiddenall-dev-claude-haiku-5-5-low-b5000-6460e339ad", gold_only=True),
+    AnswerRun("FH2", "Hidden evidence r2, D34, plain answer", "E46", "dev",
+              f"{FULL_D34}-hiddenall-r2-dev-claude-haiku-5-5-low-b5000-6460e339ad",
+              gold_only=True),
+    AnswerRun("FHC", "Hidden evidence, D34 + commit rule", "E46", "dev",
+              f"{FULL_D34}-hiddenall-dev-claude-haiku-5-5-low-b5000-markers-commit-7b9f2d76f0",
+              gold_only=True),
+    AnswerRun("F37", "E37: the 50K pipeline unchanged (S2 candidates + quotes)", "E37", "test",
+              "full-test-test-claude-haiku-5-5-low-b5000-c1b7c9ab27-candidates-attach"),
+    AnswerRun("F42", "E42: D34 retrieval, same pipeline (**final**)", "E42", "test",
+              "full-test-rewrite-rerank300-test-claude-haiku-5-5-low-b5000-53066fa9d4"
+              "-candidates-attach"),
 ]  # fmt: skip
 
 
@@ -386,7 +571,7 @@ def score_answers() -> dict[str, Any]:
         ctx = judge.context_recall_path(cache.directory, run.context_stem or run.stem,
                                         run.split, JUDGE)  # fmt: skip
         judge.add_facts_in_context(judged, ctx)
-        hidden = run.key.startswith("H")
+        hidden = run.key.startswith("H") or run.gold_only
         wanted = [q for q in split_ids[run.split] if not hidden or questions[q].gold_doc_ids]
         by_id = {j.question_id: j for j in judged}
         rows = {}
@@ -542,13 +727,21 @@ def refusals_table(
     return _table(head, rows)
 
 
-def hidden_table(data: Mapping[str, Any], boot: Bootstrap) -> str:
-    head = ["Config", "n", "Wrong full answers", "Δ (95% paired)", "Refused", "Source"]
-    ladder = [
-        ("H1", None), ("H1S2", "H1"), ("H1V", "H1"), ("H1S", "H1"), ("H1all", "H1"),
-        ("HM", "H1"), ("H2", "H1"), ("H2S2", "H2"), ("H2V", "H2"), ("H2S", "H2"),
-        ("H2all", "H2"),
-    ]  # fmt: skip
+SUBSET_HIDDEN = [
+    ("H1", None), ("H1S2", "H1"), ("H1V", "H1"), ("H1S", "H1"), ("H1all", "H1"),
+    ("HM", "H1"), ("H2", "H1"), ("H2S2", "H2"), ("H2V", "H2"), ("H2S", "H2"),
+    ("H2all", "H2"),
+]  # fmt: skip
+FULL_HIDDEN = [("FH1", None), ("FH2", "FH1"), ("FHC", "FH1"), ("FHC", "FH2")]
+
+
+def hidden_table(
+    data: Mapping[str, Any],
+    boot: Bootstrap,
+    ladder: Sequence[tuple[str, str | None]] = SUBSET_HIDDEN,
+) -> str:
+    head = ["Config", "n", "Wrong full answers", "Δ (95% paired)", "Compared with", "Refused",
+            "Source"]  # fmt: skip
     runs = {r.key: r for r in ANSWER_RUNS}
     rows = []
     for key, base in ladder:
@@ -559,8 +752,9 @@ def hidden_table(data: Mapping[str, Any], boot: Bootstrap) -> str:
             _delta(boot.paired(mine, indicator(data[base], ids, wrong_full)), 1) if base else "–"
         )
         refused_n = sum(refused(data[key]["rows"][q]) for q in ids)
-        label = runs[key].label + (" (rerun: noise check)" if key == "H2" else "")
-        rows.append([label, str(len(ids)), f"{count} ({count / len(ids):.1%})", delta,
+        label = runs[key].label + (" (rerun: noise check)" if key in ("H2", "FH2") else "")
+        versus = runs[base].label.split(",")[0] if base else "–"
+        rows.append([label, str(len(ids)), f"{count} ({count / len(ids):.1%})", delta, versus,
                      str(refused_n), runs[key].source])  # fmt: skip
     return _table(head, rows)
 
@@ -706,7 +900,7 @@ def confound_text(c: Mapping[str, Any]) -> str:
                 ]
                 for m in ("recall@5", "recall@10", "mrr")
             ],
-        ),  # fmt: skip
+        ),
         "",
         "All gold documents in what the model reads: "
         f"E5 context (full-corpus BM25 top 5) {c['context_all_gold']['e5_full_top5']}, "
@@ -736,7 +930,7 @@ def confound_text(c: Mapping[str, Any]) -> str:
                 ],
                 ["Total E5 → E17", "", _delta(Interval(**c["total"]))],
             ],
-        ),  # fmt: skip
+        ),
     ]
     return "\n".join(lines)
 
@@ -790,6 +984,115 @@ def latency_text(times: Mapping[str, Sequence[float]], boot: Bootstrap) -> str:
     return _table(head, rows)
 
 
+# ---------------------------------------------------------------- calibration
+
+
+def calibration_dir() -> Path:
+    return root().parent.parent / "calibration"
+
+
+PLANTED_ANSWERS = "bm25-full-dev-claude-haiku-5-5-low-k5-daeffcb63c"  # the E3/E4 sentences
+
+
+def calibration() -> dict[str, Any]:
+    """The judge against the owner's labels (E2, E47) and planted citation errors (E4), from
+    the label files and the judge's call cache; a missing verdict raises, nothing is called."""
+    from enterprise_qa import planted
+    from enterprise_qa.hedge_labels import hedged
+
+    judgements = root() / "judgements"
+
+    def agree(labels: str, judged: str) -> dict[str, Any]:
+        rows = judge.load_lines(judgements / judged, judge.JudgedAnswer)
+        c = judge.compare_labels((calibration_dir() / labels).read_text(), rows)
+        return {g: a.model_dump() for g, a in c.tables.items()}
+
+    cache = judge.Cache(judgements)
+    questions = {q.question_id: q for q in load_questions()}
+    answers = {a.question_id: a for a in judge.load_answers(
+        root() / "answers" / f"{PLANTED_ANSWERS}.jsonl", "dev")}  # fmt: skip
+    plants = {}
+    for name in ("planted_citations", "planted_citations_2"):
+        results = []
+        for p in planted.load_plants(calibration_dir() / f"{name}.jsonl"):
+            call = planted.build_call(p, answers[p.question_id], questions[p.question_id], JUDGE)
+            results.append(planted.score(p, call, cache))
+        errors = [r for r in results if not r.plant.right]
+        right = [r for r in results if r.plant.right]
+        plants[name] = {
+            "caught": sum(not r.accepted for r in errors if r.verdict), "errors": len(errors),
+            "accepted": sum(r.accepted for r in right if r.verdict), "right": len(right),
+            "failed": sum(r.verdict is None for r in results),
+        }  # fmt: skip
+    e41 = f"{FULL_D34}-dev-claude-haiku-5-5-low-b5000-d1f7c9d78c"
+    judged = judge.load_lines(judgements / f"{e41}-dev-{JUDGE}.jsonl", judge.JudgedAnswer)
+    pool = [a for a in judge.load_answers(root() / "answers" / f"{e41}.jsonl", "dev")
+            if a.question_id in judged and hedged(a, questions[a.question_id])]  # fmt: skip
+    return {
+        "e2": agree("labels.md", f"answers-dev-{JUDGE}.jsonl"),
+        "e47": agree("labels-hedged.md", f"{e41}-dev-{JUDGE}.jsonl"),
+        "planted": plants,
+        "hedged": {
+            "passed": sum(judged[a.question_id].correct for a in pool),
+            "failed": sum(not judged[a.question_id].correct for a in pool),
+            "answers": len(judged),
+            "correct": sum(j.correct for j in judged.values()),
+        },
+    }
+
+
+def calibration_text(c: Mapping[str, Any]) -> str:
+    def agreement(a: Mapping[str, int]) -> judge.Agreement:
+        return judge.Agreement(**a)
+
+    rows = []
+    for label, key, group, answers in (
+        ("E2: correctness, Phase 0 BM25 answers", "e2", "answer correctness", "30 dev answers"),
+        ("E2: citation support", "e2", "citation support", "dev citations"),
+        ("E47: correctness, hedged D34 answers (18 failed, 12 passed by the judge)", "e47",
+         "answer correctness", "30 of 54 hedged dev answers"),
+    ):  # fmt: skip
+        a = agreement(c[key][group])
+        low, high = a.wilson
+        kappa = "undefined" if a.kappa is None else f"{a.kappa:.2f}"
+        rows.append([
+            label, answers, f"{a.both_yes + a.both_no} / {a.n} ({a.raw:.2f}, {low:.2f} to "
+            f"{high:.2f})", kappa, f"{a.false_accepts}", f"{a.false_rejects}",
+        ])  # fmt: skip
+    labels = _table(["Check", "Items", "Agrees with the owner (95% Wilson)", "Cohen's κ",
+                     "False accepts", "False rejects"], rows)  # fmt: skip
+    p1, p2 = c["planted"]["planted_citations"], c["planted"]["planted_citations_2"]
+
+    def caught(p: Mapping[str, int]) -> str:
+        a = judge.Agreement(both_yes=p["caught"], false_accepts=p["errors"] - p["caught"],
+                            false_rejects=0, both_no=0)  # fmt: skip
+        low, high = a.wilson
+        return f"{p['caught']} / {p['errors']} ({a.raw:.0%}, {low:.0%} to {high:.0%})"
+
+    planted_rows = [
+        ["First set (E3), old prompt", "29 / 46 (63%), as logged in E3", "14 / 14", "E3"],
+        ["First set, current prompt (written after reading its misses)", caught(p1),
+         f"{p1['accepted']} / {p1['right']}", "E4"],
+        ["**Fresh set, current prompt**", f"**{caught(p2)}**",
+         f"{p2['accepted']} / {p2['right']}", "E4"],
+    ]  # fmt: skip
+    planted_table = _table(["Planted citation errors, gpt-6-luna", "Errors caught (95% Wilson)",
+                            "Right citations accepted", "Source"], planted_rows)  # fmt: skip
+    h, e47 = c["hedged"], agreement(c["e47"]["answer correctness"])
+    reject_rate = e47.false_rejects / (e47.false_rejects + e47.both_no)
+    accept_rate = e47.false_accepts / (e47.false_accepts + e47.both_yes)
+    adjusted = h["correct"] + reject_rate * h["failed"] - accept_rate * h["passed"]
+    scaled = (
+        f"Scaled to all {h['passed'] + h['failed']} hedged answers of E41 (the judge passed "
+        f"{h['passed']}, failed {h['failed']}): about {reject_rate * h['failed']:.1f} too many "
+        f"failed and {accept_rate * h['passed']:.1f} too many passed, so E41's correctness "
+        f"would be {adjusted / h['answers']:.3f} by the owner's reading instead of "
+        f"{h['correct'] / h['answers']:.3f}. Hedged answers are picked by the regex in "
+        "`hedge_labels.py` and need every gold document in the context."
+    )
+    return "\n\n".join([labels, planted_table, scaled])
+
+
 # ---------------------------------------------------------------- formatting
 
 
@@ -818,7 +1121,7 @@ def quotes_text(data: Mapping[str, Any]) -> str:
         return f"{a} / {b} ({a / b:.1%})" if b else "–"
 
     rows = []
-    for key in ("E5", "E17", "AD", "E6", "E30"):
+    for key in ("E5", "E17", "AD", "E6", "E30", "F37", "F42"):
         s = Counter(data[key]["quotes"])
         rows.append([
             next(f"{r.label} ({r.split})" for r in ANSWER_RUNS if r.key == key),
@@ -840,7 +1143,20 @@ def build(resamples: int, seed: int, refresh: bool) -> str:
                       lambda split=split: score_retrieval(split), refresh)
         for split in ("dev", "test")
     }  # fmt: skip
+    full = {
+        split: cached(f"full-retrieval-{split}", [r.path for r in full_retrieval_runs(split)],
+                      lambda split=split: score_full_retrieval(split), refresh)
+        for split in ("dev", "test")
+    }  # fmt: skip
+    from enterprise_qa.full_retrieval_eval import depth_path, hyde_lists_path
+
+    hyde = cached("full-hyde", [hyde_lists_path(), depth_path(300, "rewrite")], hyde_shares,
+                  refresh)  # fmt: skip
     answers = cached("answers", answer_inputs(), score_answers, refresh)
+    names = ("labels.md", "labels-hedged.md", "planted_citations.jsonl",
+             "planted_citations_2.jsonl")  # fmt: skip
+    labels = [calibration_dir() / f for f in names]
+    calib = cached("calibration", [*labels, *answer_inputs()], calibration, refresh)
     dev_ladder = [("E5", None), ("E17", "E5"), ("AD", "E17"), ("S2", "E17")]
     test_ladder = [("E6", None), ("E30plain", "E6"), ("E30", "E30plain")]
     c = confound(answers, retrieval, boot)
@@ -851,6 +1167,11 @@ def build(resamples: int, seed: int, refresh: bool) -> str:
         retrieval_table("dev", retrieval["dev"], boot),
         "## 1b. Retrieval, test (end-of-phase runs only)",
         retrieval_table("test", retrieval["test"], boot),
+        "## 1c. Retrieval, full corpus, dev",
+        full_retrieval_table("dev", full["dev"], retrieval["dev"], boot),
+        hyde_table(hyde, boot),
+        "## 1d. Retrieval, full corpus, test (end-of-phase runs only)",
+        full_retrieval_table("test", full["test"], retrieval["test"], boot),
         "## 2. Answers, dev",
         answers_table(answers, dev_ladder, boot, [("AD", "E5", "Total: E17 + quotes minus E5")]),
         refusals_table(answers, dev_ladder, boot),
@@ -864,6 +1185,30 @@ def build(resamples: int, seed: int, refresh: bool) -> str:
         rejected_table(answers, boot),
         "## 2e. Citations and quotes in the answer text",
         quotes_text(answers),
+        "## 2f. Answers, full corpus, dev",
+        answers_table(
+            answers,
+            [
+                ("F39", None),
+                ("F39M", "F39"),
+                ("F39g", None),
+                ("F41", "F39g"),
+                ("F45", "F41"),
+                ("F46", "F41"),
+            ],
+            boot,
+        ),
+        hidden_table(answers, boot, FULL_HIDDEN),
+        "## 2g. Answers, full corpus, test (end-of-phase runs only)",
+        answers_table(
+            answers,
+            [("E6", None), ("F37", "E6"), ("F42", "F37")],
+            boot,
+            [("F42", "E6", "Total: final minus E6")],
+        ),
+        refusals_table(answers, [("E6", None), ("F37", "E6"), ("F42", "F37")], boot),
+        "## 2h. Calibration: checking the judge",
+        calibration_text(calib),
         "## 3. Corpus confound",
         confound_text(c),
         "## 4. Time to first token before and after A3 (server log, real APIs)",
