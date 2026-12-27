@@ -45,6 +45,32 @@ def compare(base: Mapping[str, Mapping], new: Mapping[str, Mapping]) -> dict[str
     }
 
 
+def wrong_full(row: Mapping[str, Any]) -> bool:
+    """A full answer judged wrong: on the hidden-evidence set, a confident hallucination (E26)."""
+    return row.get("outcome") == "full" and not row["correct"]
+
+
+def outcomes(base: Mapping[str, Mapping], new: Mapping[str, Mapping]) -> dict[str, Any] | None:
+    """Outcome counts and wrong full answers, paired; None unless both runs were judged with
+    `--metrics refusals` (or all), which writes each answer's outcome."""
+    ids = sorted(base.keys() & new.keys())
+    if not ids or any(base[q].get("outcome") is None or new[q].get("outcome") is None
+                      for q in ids):  # fmt: skip
+        return None
+    rows = [{"wrong full": float(wrong_full(new[q])) - float(wrong_full(base[q]))} for q in ids]
+    count = {name: {o: sum(run[q]["outcome"] == o for q in ids)
+                    for o in ("marker", "declined", "partial", "full")}
+             for name, run in (("base", base), ("new", new))}  # fmt: skip
+    return {
+        "counts": count,
+        "wrong full": {
+            "base": sum(wrong_full(base[q]) for q in ids),
+            "new": sum(wrong_full(new[q]) for q in ids),
+        },  # fmt: skip
+        "delta": bootstrap_means(rows, 2_000, 0)["wrong full"].model_dump(),
+    }
+
+
 def by_type(base: Mapping[str, Mapping], new: Mapping[str, Mapping]) -> dict[str, tuple]:
     """Question type → (n, base correctness, new correctness)."""
     out: dict[str, list] = {}
@@ -73,6 +99,14 @@ def main() -> None:
           f"{len(result['turned wrong'])}")  # fmt: skip
     print("right:", " ".join(result["turned right"]))
     print("wrong:", " ".join(result["turned wrong"]))
+    if out := outcomes(base, new):
+        d = out["delta"]
+        print("\nOutcomes, base → new: " + ", ".join(
+            f"{o} {out['counts']['base'][o]} → {out['counts']['new'][o]}"
+            for o in out["counts"]["base"]))  # fmt: skip
+        wrong = out["wrong full"]
+        print(f"Wrong full answers: {wrong['base']} → {wrong['new']}, paired "
+              f"{d['mean']:+.3f} ({d['low']:+.3f} to {d['high']:+.3f}) per question")  # fmt: skip
     print("\nCorrectness by type (n, base → new):")
     for t, (n, a, b) in sorted(by_type(base, new).items()):
         print(f"- {t} ({n}): {a:.3f} → {b:.3f}")

@@ -19,3 +19,14 @@ def test_by_type_counts_correct_answers_per_type() -> None:
     base = {"a": row(False, 0, "semantic"), "b": row(True, 1, "semantic")}
     new = {"a": row(True, 1, "semantic"), "b": row(True, 1, "semantic")}
     assert by_type(base, new) == {"semantic": (2, 0.5, 1.0)}
+
+
+def test_outcomes_count_wrong_full_answers_only_when_judged_for_refusals() -> None:
+    from enterprise_qa.answer_compare import outcomes
+
+    base = {"a": {**row(False, 0), "outcome": "full"}, "b": {**row(False, 0), "outcome": "marker"}}
+    new = {"a": {**row(False, 0), "outcome": "partial"}, "b": {**row(False, 0), "outcome": "full"}}
+    out = outcomes(base, new)
+    assert out is not None and out["wrong full"] == {"base": 1, "new": 1}
+    assert out["counts"]["new"]["partial"] == 1
+    assert outcomes({"a": row(True, 1)}, {"a": row(True, 1)}) is None

@@ -424,3 +424,12 @@ def test_model_override_needs_a_price() -> None:
 
     with pytest.raises(SystemExit, match="no price for claude-nonexistent"):
         main(["runs.jsonl", "--model", "claude-nonexistent", "--dry-run"])
+
+
+def test_commit_request_adds_the_commit_rule_to_the_plain_prompt() -> None:
+    chunk = ContextChunk(chunk_id="c", doc_id="d", title="t", text="x")
+    settings = Answering(model="m", effort="low", top_k=5, max_output_tokens=100)
+    plain = answering.build_request("q", [chunk], settings)
+    commit = answering.STYLES["markers-commit"].build("q", [chunk], settings)
+    assert commit["system"] == answering.SYSTEM_PROMPT + answering.COMMIT_RULES
+    assert commit["messages"] == plain["messages"]

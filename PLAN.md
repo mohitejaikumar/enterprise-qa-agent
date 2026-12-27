@@ -56,7 +56,8 @@
 - [x] HyDE for the k-NN half, owner's design (E44): no gold documents gained in the fused top 300 (+0.004), so not reranked; prompt v1 refused on 154 of 300
 - [x] HyDE dropped by the owner (D35)
 - [x] Larger answer model (E45): Sonnet 5.6 correctness +0.018 (−0.014 to +0.050), completeness +0.043, 19x the answer cost; not adopted unless the owner decides otherwise
-- [ ] Next correctness lever: owner to choose (prompt rule for conflicts, measured on normal and hidden-evidence dev questions; or bigger context)
+- [x] Commit rule for conflicts (E46): normal correctness +0.032 (+0.000 to +0.067) but hidden wrong full answers 64 against 40 / 51: fails the rule set before the run; not adopted
+- [ ] Next correctness lever: owner to choose (commit rule only on S2's sufficient route, or stop here)
 - [x] FastAPI backend, web UI with clickable citations, streaming; snippets arrive after the answer (D27), long answers split across parallel quote calls (`pipeline.py`, `server.py`, `web/index.html`). Smoke run, 3 dev questions: first token P50 8.0 s, answer 9.0 s, end to end 11.1 s, $0.003 each
 - [x] Load test (E31): step load, usable capacity 8 users (0.69 questions/s), stopped on ttft P99 14.0 s at 12 users with no resource saturated (`docs/capacity.md`)
 - [x] **Gate G, latency budget (D30):** A3, with S2 and both answers started together. E32: every step to 24 users passed, ttft P99 7.7-9.9 s, 2.56 questions/s, $0.0042 per question

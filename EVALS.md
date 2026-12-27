@@ -1605,3 +1605,28 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - Still wrong, `qst_0128` (basic): the right default window, then "precedence is unclear", as Haiku did.
 - Turned wrong, `qst_0152` (basic): finds the flapping Gi1/0/24 uplink but says the config push is not established as the cause.
 - Turned wrong, `qst_0333`: gives Friday, then also cites a Saturday due date.
+
+### E46. A rule to commit to the answer a block states (2026-12-27, `fa40c41` + `answering --style markers-commit`, dev only)
+
+- **Question:** E43-E45 put about 20 wrong answers down to hedging ("unconfirmed", "no single standard") with the answer in the context, and a larger model did not remove it. Does a prompt rule fix it without more confident wrong answers when the evidence is missing?
+- **Rule (`COMMIT_RULES`, added to the E17 prompt):** state plainly what a block states plainly; do not call it unconfirmed or unclear only because other blocks discuss drafts or alternatives; when blocks disagree, give the final, approved or current one, or else the newest, and name the other in one clause with why it does not apply; say the answer is not settled only if the blocks say so.
+- **Decision rule, fixed before the run:** adopt only if (1) on the 282 normal dev questions correctness rises with a paired interval above zero and abstentions rise by at most 5, and (2) on the hidden-evidence set (`--hide-all-evidence`: each question with its gold documents' chunks removed from the D34 ranking, as in E26) wrong full answers do not exceed the higher of two runs of the plain prompt.
+- **Config:** Claude Haiku 5.5, effort low, 5,000 tokens, D34 dev retrieval; plain prompt = E41. Normal run judged with `--metrics official`, hidden runs with `--metrics refusals` (gpt-6-luna). Compared with `answer_compare`.
+- **Cost:** answers $1.44 (four runs of about $0.35; one `max_tokens` failure retried); judging $0.37. Totals: Anthropic $29.07 of $31, OpenAI $13.76 of $15.
+- **Takeaway:** fails on both counts. On normal questions correctness rises 3.2 points (0.000 to +6.7, the lower bound exactly zero), 16 answers turned right and 7 wrong, abstentions 9 → 7. On the hidden set wrong full answers go to 64, against 40 and 51 for the plain prompt run twice: the rule turns partial answers ("the blocks cover X but not Y") into confident full ones. The hedging that costs correctness is the same behaviour that keeps hidden-evidence answers partial; one prompt cannot tell the two apart.
+
+| Dev (282) | Normal: correctness | Normal: abstained | Hidden: full | Hidden: partial | Hidden: wrong full |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain prompt (E41; hidden r1 / r2) | 0.716 | 9 | 46 / 59 | 146 / 136 | 40 / 51 |
+| Commit rule | 0.748 | 7 | 74 | 125 | **64** |
+| Paired, rule − plain | +0.032 (+0.000 to +0.067) | | | | +0.085 (+0.042 to +0.131) per question vs r1; +0.046 (−0.004 to +0.096) vs r2 |
+
+- The plain prompt's two hidden runs differ by 11 wrong full answers (+0.039, −0.004 to +0.085) with nothing changed, as in E26 (26 against 40).
+- Normal correctness by type, plain → rule: basic 0.886 → 0.924 (105), project_related 0.292 → 0.375 (24), intra_document_reasoning 0.792 → 0.833 (24), miscellaneous 0.917 → 1.000, semantic 0.627 → 0.640; completeness, conflicting_info and constrained unchanged. Completeness −0.005 (−0.031 to +0.021).
+
+**Examples:**
+- Turned right, `qst_0128` (basic): gives the default window without "no single standard", the hedge E43 to E45 kept.
+- Turned right, `qst_0053` and `qst_0064` (basic): the caps and the 7/30/90-day timelines without the competing alternatives.
+- Hidden, partial → wrong full, `qst_0013` (basic): with the gold document removed, it now states another document's rotation plan as the answer.
+- Hidden, partial → wrong full, `qst_0026` (basic): an hours-long rollback window from a same-topic document, where the gold says tens of minutes.
+- Turned wrong (normal), `qst_0044`, `qst_0175`, `qst_0373`: committed to one of the competing blocks, the wrong one.

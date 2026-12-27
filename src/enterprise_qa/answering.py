@@ -95,6 +95,26 @@ def build_strict_match_request(
     return request
 
 
+COMMIT_RULES = """\
+- If a block states the answer plainly, state it plainly. Do not call it unconfirmed, unclear,
+  undecided or "not a single standard" only because other blocks discuss drafts, proposals or
+  alternatives.
+- If blocks disagree, give one answer: the one a block records as the final decision, the
+  approved, adopted or current version, or else the newest. Mention the other in at most one
+  clause and say why it does not apply, for example that it was proposed, older or superseded.
+- Say that the answer is not settled only if the blocks themselves say it is still open.
+"""
+
+
+def build_commit_request(
+    question: str, chunks: Sequence[ContextChunk], settings: Answering
+) -> dict[str, Any]:
+    """The plain prompt plus a rule to commit to the answer a block states (E46)."""
+    request = build_request(question, chunks, settings)
+    request["system"] = SYSTEM_PROMPT + COMMIT_RULES
+    return request
+
+
 MAX_PROMPT_TOKENS = 100_000  # the configured price holds only up to here
 OVERHEAD_TOKENS = 1_000  # allowance for tokens the API adds around our text
 CHARS_PER_TOKEN = 2.5  # Anthropic's rough figure for this tokenizer, used for estimates only
@@ -488,6 +508,7 @@ STYLES = {
     "markers": Style("markers", build_request, parse_reply),
     "markers-match": Style("markers-match", build_match_request, parse_reply),
     "markers-strict": Style("markers-strict", build_strict_match_request, parse_reply),
+    "markers-commit": Style("markers-commit", build_commit_request, parse_reply),
     "quotes": Style("quotes", build_quotes_request, parse_quotes_reply),
     "quotes-full": Style("quotes-full", build_quotes_full_request, parse_quotes_reply),
     "quotes-infer": Style("quotes-infer", build_quotes_infer_request, parse_quotes_reply),
