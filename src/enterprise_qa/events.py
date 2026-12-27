@@ -106,6 +106,7 @@ class Done(BaseModel):
     total_ms: float
     usd: float = 0.0
     error: str = ""
+    trace_id: str = ""  # OpenTelemetry trace id when tracing is on: Jaeger's /trace/<trace_id>
 
 
 Event = Sources | RouteEvent | Token | AnswerEvent | QuotesEvent | ErrorEvent | Done

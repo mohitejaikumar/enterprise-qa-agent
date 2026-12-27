@@ -4,7 +4,7 @@ import tomllib
 from functools import cache
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -104,6 +104,16 @@ class Retrieval(BaseModel):
     rerank_depth: int = 100  # fused chunks the reranker reads
 
 
+class Tracing(BaseModel):
+    """OpenTelemetry traces to a local Jaeger (tracing.py, docs/observability.md)."""
+
+    enabled: bool = False  # off: no provider, no exporter, spans are no-ops
+    service_name: str = "enterprise-qa"
+    endpoint: str = "http://127.0.0.1:4318/v1/traces"  # Jaeger's OTLP over HTTP
+    sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)  # of new traces, by trace id
+    record_content: bool = False  # the question text on the qa.ask span; never answers or chunks
+
+
 class Judging(BaseModel):
     candidates: list[str]
 
@@ -132,6 +142,7 @@ class Config(BaseModel):
     acl: AclRules = AclRules()
     answering: Answering
     retrieval: Retrieval = Retrieval()
+    tracing: Tracing = Tracing()
     judging: Judging
     prices: dict[str, Price]
 

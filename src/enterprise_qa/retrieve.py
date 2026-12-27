@@ -34,6 +34,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from enterprise_qa import tracing
 from enterprise_qa.acl import Permissions, Scope, connect_permissions, side_index, with_filter
 from enterprise_qa.bm25 import connect, search_body
 from enterprise_qa.chunk_eval import DEPTH, fuse
@@ -205,7 +206,11 @@ class AsyncRetriever:
 
     OpenSearch is called over its REST API and Voyage over httpx, both with async clients, so a
     request waiting on them holds no thread. `embed` and `rerank` can be swapped (fakes.py).
+    Each call is a span when tracing is on (tracing.py); the sync Retriever, used by the
+    evals, has none.
     """
+
+    embed_model = rerank_model = ""  # model names for the spans, set in __init__
 
     def __init__(self, base: Retriever) -> None:
         import httpx
@@ -215,6 +220,7 @@ class AsyncRetriever:
         self.encoder, self.scorer = base.encoder, base.score
         self.scope, self.bodies = base.scope, base.bodies  # permissions are shared with `base`
         self.depth = base.depth
+        self.embed_model, self.rerank_model = load_config().embedding.model, MODEL
         self.rewriter = None  # fakes.py sets it to None: no recorded rewrite times to replay
         if base.rewrite:
             from enterprise_qa.rewrite import AsyncRewriter
@@ -230,9 +236,15 @@ class AsyncRetriever:
     async def rerank(self, question: str, texts: Sequence[str]) -> list[float]:
         return await self.scorer.ascore(question, texts, self.voyage)
 
+    async def _embedded(self, text: str):
+        attrs = {"gen_ai.operation.name": "embeddings", "gen_ai.provider.name": "voyage",
+                 "gen_ai.request.model": self.embed_model}  # fmt: skip
+        with tracing.span(f"embeddings {self.embed_model}", tracing.CLIENT, **attrs):
+            return await self.embed(text)
+
     async def _searched(self, text: str, scope: Scope | None) -> tuple[list[str], list[str]]:
         """BM25 and k-NN ids for one query, the two searches at once."""
-        vector = await self.embed(text)
+        vector = await self._embedded(text)
         keyword, body, dense_body = self.bodies(text, vector, scope)
         bm25, dense = await asyncio.gather(
             self._ids(keyword, body), self._ids(self.vector, dense_body)
@@ -240,20 +252,42 @@ class AsyncRetriever:
         return bm25, dense
 
     async def _ids(self, index: str, body: dict) -> list[str]:
-        response = await self.opensearch.post(f"/{index}/_search", json=body)
-        response.raise_for_status()
-        return [h["_id"] for h in response.json()["hits"]["hits"]]
+        attrs = {"db.system.name": "opensearch", "db.operation.name": "search",
+                 "db.collection.name": index,
+                 "qa.search": "knn" if index == self.vector else "bm25"}  # fmt: skip
+        with tracing.span(f"search {index}", tracing.CLIENT, **attrs) as s:
+            response = await self.opensearch.post(f"/{index}/_search", json=body)
+            response.raise_for_status()
+            ids = [h["_id"] for h in response.json()["hits"]["hits"]]
+            tracing.set_attrs(s, **{"db.response.returned_rows": len(ids)})
+            return ids
+
+    async def _rewritten(self, question: str):
+        with tracing.span("qa.rewrite") as s:
+            queries, rewrite_ms, error = await self.rewriter(question)
+            tracing.set_attrs(s, **{"qa.rewrite.queries": len(queries),
+                                    "qa.rewrite.error": error or None})  # fmt: skip
+            return queries, rewrite_ms, error
+
+    def _scoped(self, user: str | None) -> Scope | None:
+        if user is None:
+            return None
+        with tracing.span("acl.scope") as s:
+            scope = self.scope(user)
+            tracing.set_attrs(s, **{"qa.acl.principals": len(scope.principals),
+                                    "qa.acl.documents": len(scope.docs)})  # fmt: skip
+            return scope
 
     async def search(
         self, question: str, user: str | None = None
     ) -> tuple[list[str], dict[str, float], int]:
         lap = Stopwatch()
         ms = lap.ms
-        scope = self.scope(user)
+        scope = self._scoped(user)
         if scope is not None:
             lap("acl")
         if self.rewriter is None:
-            vector = await self.embed(question)
+            vector = await self._embedded(question)
             lap("embed")
             keyword, body, dense_body = self.bodies(question, vector, scope)
             bm25 = await self._ids(keyword, body)
@@ -264,16 +298,26 @@ class AsyncRetriever:
         else:
             # the question's own searches run while Haiku writes the extra queries
             own, (queries, rewrite_ms, _) = await asyncio.gather(
-                self._searched(question, scope), self.rewriter(question)
+                self._searched(question, scope), self._rewritten(question)
             )
             ms["rewrite"] = rewrite_ms
             lap("question")
             more = await asyncio.gather(*(self._searched(q, scope) for q in queries))
             lap("queries")
             lists = [*own, *(lst for pair in more for lst in pair)]
-        fused = checked(fuse(lists)[:DEPTH], scope, self.chunks)
+        with tracing.span("qa.fuse", **{"qa.fuse.lists": len(lists),
+                                         "qa.acl.checked": scope is not None}):  # fmt: skip
+            fused = checked(fuse(lists)[:DEPTH], scope, self.chunks)
         texts = [with_header(self.chunks[i], self.heads) for i in fused[: self.depth]]
-        order = reorder(fused, await self.rerank(question, texts), self.depth)
+        attrs = {
+            "gen_ai.operation.name": "rerank",
+            "gen_ai.provider.name": "voyage",
+            "gen_ai.request.model": self.rerank_model,
+            "qa.rerank.documents": len(texts),
+        }
+        with tracing.span(f"rerank {self.rerank_model}", tracing.CLIENT, **attrs):
+            scores = await self.rerank(question, texts)
+        order = reorder(fused, scores, self.depth)
         lap("rerank")
         ms["total"] = lap.total()
         return order, ms, getattr(self.scorer, "last_tokens", 0)

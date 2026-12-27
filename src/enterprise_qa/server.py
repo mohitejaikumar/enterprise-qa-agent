@@ -12,6 +12,9 @@ Startup loads the chunks and connects to OpenSearch, Anthropic and Voyage (Pipel
 it takes about a minute. The pipeline is async (D31), so a stream holds no pool thread while
 it waits.
 
+With `[tracing] enabled`, every request is an OpenTelemetry trace sent to a local Jaeger
+(tracing.py, docs/observability.md); the `done` event carries its trace id.
+
 `user` (optional) searches and opens only what that user may read (acl.py, D33). It
 stands in for the identity a real deployment takes from the login session, never from the
 request body. With no user, everything is searched, as before.
@@ -27,6 +30,7 @@ from fastapi.responses import FileResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, Field, field_validator
 
+from enterprise_qa import tracing
 from enterprise_qa.config import ROOT, load_config
 from enterprise_qa.data import load_questions
 from enterprise_qa.eval_sets import load_split
@@ -92,9 +96,11 @@ async def lifespan(_: FastAPI):
     state.update(pipeline=pipeline, by_doc=by_doc, examples=examples())
     yield
     state.clear()
+    tracing.shutdown()  # export the spans still buffered
 
 
 app = FastAPI(title="Enterprise search with citations", lifespan=lifespan)
+tracing.instrument(app)  # a no-op unless [tracing] enabled; must run before the app starts
 
 
 @app.post("/api/ask", response_class=EventSourceResponse)

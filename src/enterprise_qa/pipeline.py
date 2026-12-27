@@ -23,6 +23,10 @@ afterwards. Here S2 runs first; the context, prompts and settings are the same.
 
 Every paid call goes through the spend ledger. `done` is always the last event.
 
+With `[tracing] enabled`, each question is one OpenTelemetry trace (tracing.py): `qa.ask`, then
+`qa.retrieve`, `qa.context`, S2 and both answer drafts as concurrent `chat` spans, and
+`qa.quotes`. Its trace id is in `done` and in the request log.
+
 All of it is async (E33): a request waiting on an API holds no thread, so the server streams
 an event without first waiting for a free thread, as a blocking generator would.
 """
@@ -39,7 +43,7 @@ from typing import Any, Protocol
 
 import anthropic
 
-from enterprise_qa import retries
+from enterprise_qa import retries, tracing
 from enterprise_qa.answering import (
     MAX_PROMPT_TOKENS,
     NO_ANSWER,
@@ -203,15 +207,25 @@ class Pipeline:
         except BaseException:  # turned away, failed or cancelled: what it cost is unknown
             self.budget.release(reserved)
             raise
-        return message, self.budget.settle(reserved, message.usage)
+        usd = self.budget.settle(reserved, message.usage)
+        tracing.record_usage(tracing.current(), message, usd)
+        return message, usd
 
     async def _s2(self, question: str, context: Sequence[ContextChunk]) -> tuple[str, str, float]:
         """Verdict, note and cost. A failed check is "unchecked", which answers plainly."""
         request = s2_request(question, context, self.heads, self.settings.model,
                              self.settings.effort)  # fmt: skip
+        model = self.settings.model
+        with tracing.span(f"chat {model}", tracing.CLIENT, **tracing.chat_attrs(model, "s2")) as s:
+            verdict, note, usd = await self._s2_call(request, s)
+            tracing.set_attrs(s, **{"qa.s2.verdict": verdict})
+            return verdict, note, usd
+
+    async def _s2_call(self, request: dict[str, Any], span) -> tuple[str, str, float]:
         try:
             message, usd = await self._paid(request)
         except anthropic.APIError as e:
+            tracing.fail(span, e)
             return "unchecked", f"check failed: {type(e).__name__}", 0.0
         try:
             if message.stop_reason != "end_turn":
@@ -221,6 +235,7 @@ class Pipeline:
                 raise ValueError(f"unknown verdict {data['verdict']}")
             return data["verdict"], data.get("note", ""), usd
         except (ValueError, KeyError, TypeError) as e:
+            tracing.fail(span, e)
             return "unchecked", f"check failed: {e}", usd
 
     async def _stream(self, request: dict[str, Any], pieces: asyncio.Queue, streams: list):
@@ -229,10 +244,15 @@ class Pipeline:
         so a cancelled caller can read what was used."""
         for wait in (*RETRY_WAITS_S, None):
             sent = False
+            began = time.perf_counter()
             try:
                 async with self.client.messages.stream(**request) as stream:
                     streams.append(stream)
                     async for text in stream.text_stream:
+                        if not sent:
+                            first = time.perf_counter() - began
+                            tracing.set_attrs(tracing.current(), **{
+                                "gen_ai.response.time_to_first_chunk": first})  # fmt: skip
                         sent = True
                         pieces.put_nowait(("text", text))
                     return await stream.get_final_message()
@@ -245,15 +265,20 @@ class Pipeline:
         raise AssertionError("unreachable")
 
     async def _quotes(self, answer: Answer) -> tuple[list[Quote], float]:
+        model = self.settings.model
+
         async def one(group: tuple[int, int]):
             a, b = group
             part = answer.model_copy(update={"sentences": answer.sentences[a:b]})
-            request = attach_request(part, self.settings.model, self.settings.effort)
-            message, usd = await self._paid(request)
-            if message.stop_reason != "end_turn":
-                return [], usd
-            reply = "".join(x.text for x in message.content if x.type == "text")
-            found = read_quotes(reply)
+            request = attach_request(part, model, self.settings.effort)
+            attrs = tracing.chat_attrs(model, "quotes", **{"qa.quotes.sentences": b - a})
+            with tracing.span(f"chat {model}", tracing.CLIENT, **attrs) as s:
+                message, usd = await self._paid(request)
+                if message.stop_reason != "end_turn":
+                    return [], usd
+                reply = "".join(x.text for x in message.content if x.type == "text")
+                found = read_quotes(reply)
+                tracing.set_attrs(s, **{"qa.quotes.found": len(found)})
             return [q.model_copy(update={"sentence": q.sentence + a}) for q in found], usd
 
         found, usd = [], 0.0
@@ -284,6 +309,12 @@ class Pipeline:
         """`user` limits the search to what that user may read (acl.py); None searches all."""
         start = time.perf_counter()
         done = Done(request_id=uuid.uuid4().hex[:12], question=question, tag=tag, total_ms=0)
+        # Open across this generator's yields, so it is never made current while one is pending
+        # (tracing.start); the stages below run inside `tracing.use(root)` blocks instead.
+        root = tracing.start("qa.ask", **{
+            "qa.request_id": done.request_id, "qa.tag": tag, "qa.user_given": user is not None,
+            "qa.question": question if tracing.record_content() else None})  # fmt: skip
+        done.trace_id = tracing.trace_id(root)
 
         def since() -> float:
             return (time.perf_counter() - start) * 1000
@@ -291,15 +322,23 @@ class Pipeline:
         stage = "retrieve"
         answers: list[Speculative] = []
         try:
-            found = self.search(question) if user is None else self.search(question, user=user)
-            order, ms, _ = await found
-            done.ms.update({k: v for k, v in ms.items() if k != "total"})
-            done.ms["retrieve"] = ms.get("total", since())
-            t = time.perf_counter()
-            taken = fill_budget((self.chunks[c] for c in order), self.settings.context_tokens)
-            context = [ContextChunk(chunk_id=c.chunk_id, doc_id=c.doc_id, title=c.title,
-                                    text=c.text) for c in taken]  # fmt: skip
-            done.ms["context"] = (time.perf_counter() - t) * 1000
+            with tracing.use(root):
+                with tracing.span("qa.retrieve") as s:
+                    if user is None:
+                        order, ms, _ = await self.search(question)
+                    else:
+                        order, ms, _ = await self.search(question, user=user)
+                    tracing.set_attrs(s, **{"qa.retrieve.chunks": len(order)})
+                done.ms.update({k: v for k, v in ms.items() if k != "total"})
+                done.ms["retrieve"] = ms.get("total", since())
+                t = time.perf_counter()
+                with tracing.span("qa.context") as s:
+                    taken = fill_budget((self.chunks[c] for c in order),
+                                        self.settings.context_tokens)  # fmt: skip
+                    context = [ContextChunk(chunk_id=c.chunk_id, doc_id=c.doc_id, title=c.title,
+                                            text=c.text) for c in taken]  # fmt: skip
+                    tracing.set_attrs(s, **{"qa.context.blocks": len(context)})
+                done.ms["context"] = (time.perf_counter() - t) * 1000
             yield Sources(blocks=blocks(context, self.heads))
 
             stage = "s2"
@@ -310,8 +349,11 @@ class Pipeline:
                 if (bound := max_input_tokens(request)) > MAX_PROMPT_TOKENS:
                     raise ValueError(f"prompt of up to {bound} tokens is too large")
             t = time.perf_counter()
-            check = asyncio.create_task(self._s2(question, context))
-            answers = [Speculative(self, request) for request in requests]
+            with tracing.use(root):  # the three tasks copy this context: children of qa.ask
+                check = asyncio.create_task(self._s2(question, context))
+                answers = [Speculative(self, request, name)
+                           for request, name in zip(requests, ("plain", "candidates"),
+                                                    strict=True)]  # fmt: skip
             plain, candidates = answers
             try:
                 verdict, note, usd = await check
@@ -326,7 +368,7 @@ class Pipeline:
                 yield RouteEvent(verdict=verdict, style=done.style, note=note)
 
                 stage = "answer"
-                async for event in self._answer(chosen, context, done, since):
+                async for event in self._answer(chosen, context, done, since, root):
                     yield event
             finally:  # also when the reader leaves: stop what still runs, without waiting here
                 check.cancel()
@@ -334,19 +376,30 @@ class Pipeline:
                     answer.cancel()
         except Exception as e:  # noqa: BLE001 - every failure becomes an event, then done
             done.error = f"{stage}: {type(e).__name__}: {e}"
+            tracing.fail(root, e)
             yield ErrorEvent(stage=stage, message=f"{type(e).__name__}: {e}")
         except SystemExit as e:  # the spend checks exit when a cap would be passed
             done.error = f"{stage}: {e}"
+            tracing.fail(root, e)
             yield ErrorEvent(stage=stage, message=str(e))
+        except BaseException:  # the reader left (GeneratorExit) or the task was cancelled
+            tracing.set_attrs(root, **{"qa.abandoned": True})
+            root.end()
+            raise
         if answers:  # each settles its own cost as it ends
             await asyncio.gather(*(a.task for a in answers), return_exceptions=True)
             done.usd += sum(a.usd for a in answers)
         done.total_ms = since()
+        tracing.set_attrs(root, **{
+            "qa.verdict": done.verdict or None, "qa.style": done.style or None,
+            "qa.abstained": done.abstained, "qa.usd": done.usd, "qa.ttft_ms": done.ttft_ms,
+            "qa.total_ms": done.total_ms, "qa.error": done.error or None})  # fmt: skip
+        root.end()
         self._write(done)
         yield done
 
     async def _answer(
-        self, chosen: "Speculative", context, done: Done, since
+        self, chosen: "Speculative", context, done: Done, since, root=tracing.INVALID_SPAN
     ) -> AsyncIterator[Event]:
         hold = Holdback()
         async for text in chosen.read():
@@ -374,7 +427,9 @@ class Pipeline:
                         context=list(context), model=self.settings.model, input_tokens=0,
                         output_tokens=0, usd=0.0, latency_ms=0.0)  # fmt: skip
         try:
-            quotes, usd = await self._quotes(answer)
+            with tracing.use(root), tracing.span("qa.quotes") as s:
+                quotes, usd = await self._quotes(answer)
+                tracing.set_attrs(s, **{"qa.quotes.count": len(quotes)})
         finally:
             done.ms["quotes"] = (time.perf_counter() - t) * 1000
         done.usd += usd
@@ -397,11 +452,13 @@ class Speculative:
     cost of a cancelled answer is a lower bound.
     """
 
-    def __init__(self, pipeline: Pipeline, request: dict[str, Any]) -> None:
-        self.pipeline, self.request = pipeline, request
+    def __init__(self, pipeline: Pipeline, request: dict[str, Any], name: str = "plain") -> None:
+        self.pipeline, self.request, self.name = pipeline, request, name
         self.pieces: asyncio.Queue = asyncio.Queue()
         self.streams: list = []
         self.message = None
+        self.message_seen = None  # the final message as the task got it, for its span
+        self.failure: BaseException | None = None  # passed on to the reader
         self.usd = 0.0
         self.started = time.perf_counter()
         self.task = asyncio.create_task(self._run())
@@ -418,16 +475,42 @@ class Speculative:
         return None
 
     async def _run(self) -> None:
+        """One `chat` span per draft, a child of whatever was current when the task was made
+        (qa.ask); the draft S2 did not choose ends with qa.cancelled = true, not an error."""
+        model = str(self.request.get("model"))
+        attrs = tracing.chat_attrs(model, "answer", **{"qa.answer.style": self.name})
+        with tracing.span(f"chat {model}", tracing.CLIENT, **attrs) as s:
+            try:
+                await self._draft()
+            except asyncio.CancelledError:
+                tracing.set_attrs(s, **{"qa.cancelled": True, "qa.usd": self.usd})
+                if (usage := self._used()) is not None:
+                    tracing.set_attrs(
+                        s,
+                        **{
+                            "gen_ai.usage.input_tokens": usage.input_tokens,
+                            "gen_ai.usage.output_tokens": usage.output_tokens,
+                        },
+                    )
+                raise
+            tracing.set_attrs(s, **{"qa.cancelled": False})
+            tracing.record_usage(s, self.message_seen, self.usd)
+            if self.failure is not None:
+                tracing.fail(s, self.failure)
+
+    async def _draft(self) -> None:
         budget = self.pipeline.budget
         reserved = worst_case_usd(self.request, budget.price)
         try:
             budget.reserve(reserved)
         except (Exception, SystemExit) as e:  # e.g. the spend cap; the reader raises it
+            self.failure = e
             self.pieces.put_nowait(("error", e))
             return
         settled = False
         try:
             message = await self.pipeline._stream(self.request, self.pieces, self.streams)
+            self.message_seen = message
             self.usd = budget.settle(reserved, message.usage)
             settled = True
             self.pieces.put_nowait(("end", message))
@@ -437,6 +520,7 @@ class Speculative:
                 settled = True
             raise
         except Exception as e:  # noqa: BLE001 - passed on to the reader
+            self.failure = e
             self.pieces.put_nowait(("error", e))
         finally:
             if not settled:  # turned away, failed, or cancelled before any message started
@@ -466,6 +550,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     async def run() -> None:
         pipeline = await Pipeline.load()
+        tracing.setup()  # one trace for the question when [tracing] enabled
         async for event in pipeline.ask(args.question, args.tag, args.user):
             if isinstance(event, Token):
                 print(event.text, end="", flush=True)
@@ -474,7 +559,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             else:
                 print(f"\n{event.model_dump_json(exclude={'sentences', 'quotes'})}")
 
-    asyncio.run(run())
+    try:
+        asyncio.run(run())
+    finally:
+        tracing.shutdown()
 
 
 if __name__ == "__main__":
