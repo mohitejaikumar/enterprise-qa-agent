@@ -1433,3 +1433,29 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - Hurt, `qst_0044` (basic): gives the approved P1 and P2 commitments but now doubts that Azure approved them.
 - Hurt, `qst_0040` (basic): states the right cache and retention, then contradicts itself about hot snapshots.
 - Hurt, `qst_0020` (basic): says the comparison cannot be decided, where the plain answer gave it.
+
+### E40. Rerank depth 300, alone and with query rewriting (2026-12-27, `166fddf`, `full_retrieval_eval depth`, dev only)
+
+- **Question:** E37's fused top 300 holds gold documents that the reranker never sees (28 of 454 on dev in places 101-300). Does reranking all 300 bring them up, and does it add to E38's rewriting, which puts more gold documents into the 300?
+- **Config:** rerank-3-lite with the metadata header (D25) on the whole cached fused top 300 instead of its top 100; no search runs again. Three bases: E37's fused list, E38's rewriting, and E38's rewriting with the question holding half the RRF vote (each of the question's two lists counted once per rewrite). Rerank 300 was run on the rewriting base whose fused top 300 held more gold documents (407 against 402), a rule fixed before looking at its results. Dev, the 282 questions with gold documents only, because nothing else is scored and every token is paid.
+- **Cost:** Voyage $1.95 in the ledger (about 99M rerank tokens; Voyage total $11.97 of the $12 cap, raised for this run). No Anthropic or OpenAI spend.
+- **Takeaway:** both changes help, and they add up. Rewriting + rerank 300 lifts recall@10 by 6.5 points and facts in 5,000 by 6.8, with semantic questions 0.613 → 0.813. The question-weighted fusion does not beat plain fusion. The cost is latency: a Haiku call before the searches, three times the reranker input, and rerank P99 3.2 s instead of 2.4 s.
+
+| Run, dev, full corpus (282) | Recall@10 | MRR | Facts in 5,000 | Gold docs: top 10 / reranked below 10 / fused 101-300 / not in top 300 | Rerank tokens per question |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Served stack, rerank top 100 (E37) | 0.812 | 0.804 | 0.783 | 320 / 43 / 28 / 63 | 49,703 |
+| Rerank top 300 | 0.856 | 0.835 | 0.826 | 333 / 46 / 12 / 63 | 148,275 |
+| Rewriting (E38) | 0.834 | 0.831 | 0.812 | 327 / 41 / 39 / 47 | 49,103 |
+| Rewriting, question weighted | 0.839 | 0.832 | 0.809 | 328 / 43 / 31 / 52 | 49,477 |
+| **Rewriting + rerank top 300** | **0.877** | **0.858** | **0.852** | 338 / 53 / 16 / 47 | 145,686 |
+
+- Paired against the served stack: rerank 300 recall@10 +0.044 (+0.023 to +0.069), MRR +0.031 (+0.014 to +0.052), facts +0.042 (+0.024 to +0.063). Question-weighted rewriting recall@10 +0.027 (+0.007 to +0.048). Rewriting + rerank 300 recall@10 **+0.065 (+0.038 to +0.094)**, MRR +0.054 (+0.030 to +0.081), facts **+0.068 (+0.043 to +0.095)**; better on 20 questions, worse on 2.
+- Recall@10 by type, served → rewriting + rerank 300: semantic 0.613 → 0.813 (75), basic 0.933 → 0.952, constrained 0.944 → 0.972, miscellaneous 0.917 → 1.000; project_related 0.667, completeness 0.495 → 0.486, conflicting_info 0.917, intra_document 1.000 unchanged.
+- Rerank latency (ms, P50 / P99): top 100 735 / 2,393; top 300 953 / 4,818; rewriting + top 300 1,006 / 3,200. With rewriting, the Haiku call (1,346 / 3,047) and the extra searches come before it. One question at a time, laptop; this run did not time the end-to-end path.
+
+**Examples:**
+- Helped, `qst_0180` (semantic): gold rank 196 → 8 with rerank 300 alone → 1 with rewriting as well.
+- Helped, `qst_0125` (basic) and `qst_0145` (basic): 179 → 1 and 94 → 1; rerank 300 alone is enough, because both gold documents were already in the fused 101-300.
+- Hurt, `qst_0442` (completeness, a whole change process across 8 documents): one gold document 29 → 56; more candidates means more same-topic documents competing for ten places.
+- Hurt, `qst_0438` (completeness): one of 9 gold documents 9 → 22.
+- Still missed: 10 semantic questions have no gold document in the top 300 even with rewriting, for example `qst_0178` ("low bit math", "the safest numeric mode"), where the document says "precision annealing" and "kernel stability thresholds".

@@ -49,6 +49,8 @@
 ## Phase 4: The app and latency (not deployed, D32)
 - [x] Full-corpus gate (D26): the owner chose to serve the 50K subset with the gap stated, with no full run (2026-12-25)
 - [x] Full-corpus run after all (D26, 2026-12-27): the chosen stack on all 511,962 documents, test recall@10 0.835 (BM25 0.714), correctness 0.665 (E6 0.580) (E37)
+- [x] Full-corpus follow-ups on dev (2026-12-27): query rewriting (E38), metadata in the answer blocks (E39, no effect), rerank depth 300 alone and with rewriting (E40: recall@10 +0.065, facts in 5,000 +0.068)
+- [ ] **Gate:** adopt rewriting and/or rerank depth 300 into the served stack (latency against recall), then one test run
 - [x] FastAPI backend, web UI with clickable citations, streaming; snippets arrive after the answer (D27), long answers split across parallel quote calls (`pipeline.py`, `server.py`, `web/index.html`). Smoke run, 3 dev questions: first token P50 8.0 s, answer 9.0 s, end to end 11.1 s, $0.003 each
 - [x] Load test (E31): step load, usable capacity 8 users (0.69 questions/s), stopped on ttft P99 14.0 s at 12 users with no resource saturated (`docs/capacity.md`)
 - [x] **Gate G, latency budget (D30):** A3, with S2 and both answers started together. E32: every step to 24 users passed, ttft P99 7.7-9.9 s, 2.56 questions/s, $0.0042 per question
