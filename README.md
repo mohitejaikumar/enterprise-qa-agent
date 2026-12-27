@@ -10,15 +10,19 @@ The company is simulated: [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/
 
 ```mermaid
 flowchart LR
-    D[511,962 documents] --> I[(OpenSearch<br/>BM25)]
-    Q[Question] --> I
-    I -->|top 5 whole documents| A[Claude Haiku 5.5]
-    Q --> A
-    A --> R[Answer with a citation<br/>per sentence]
-    R --> J[LLM judge<br/>gpt-6-luna]
+    Q[Question] --> W[Claude Haiku 5.5<br/>2-3 extra queries]
+    Q --> S[BM25 + k-NN top 300<br/>per query, OpenSearch]
+    W --> S
+    S -->|RRF| F[Fused top 300]
+    F --> RR[rerank-3-lite<br/>against the question]
+    RR -->|best chunks,<br/>5,000 tokens| C[Context blocks]
+    C --> S2{S2 check<br/>Claude Haiku}
+    S2 -->|candidates| AC[Answer listing<br/>the candidates]
+    S2 -->|any other verdict| AP[Plain answer,<br/>a citation per sentence]
+    AC --> QT[Word-for-word quote<br/>per citation]
+    AP --> QT
+    QT --> J[LLM judge<br/>gpt-6-luna]
     G[Gold documents<br/>and answers] --> J
-    G --> M[Retrieval metrics]
-    I --> M
     H[30 hand labels +<br/>96 planted errors] -.checks.-> J
 ```
 
@@ -133,6 +137,7 @@ The chosen stack, unchanged, on every document: 2,131,547 chunks, a 4.5 GB HNSW 
 - **The stack's own gain, measured:** recall@10 +0.121 (+0.069 to +0.176) and correctness +0.085 (+0.020 to +0.150), paired on the same questions. On the subset, part of the correctness gain had come from fewer distractors; the projection made before this run (+0.075 from the search) was close.
 - **What the full corpus costs:** 12 points of recall@10 and 15 of correctness against the subset. The loss is on reworded (semantic recall@10 0.92 → 0.62) and project questions, where another document on the same topic now ranks first. Retrieval P99 grows by 0.35 s, mostly in the vector search.
 - **Fixing it on the full corpus (D34):** most lost gold documents never reached the reranker (E37: 23 of 287 on test outside the fused top 300). Claude Haiku now writes two or three extra search queries in a document's own words, every query is searched and fused, and the reranker reads the fused top 300 instead of 100. Chosen on dev (recall@10 +0.065, correctness +0.064, E40-E41), then run once on test: recall@10 +0.039 (+0.016 to +0.069) and correctness +0.040 (−0.005 to +0.090) over E37; +0.125 (+0.055 to +0.190) correctness over Phase 0. Reworded questions gain most (test correctness 0.42 → 0.54). The cost is time: retrieval P99 9.9 s with the steps in sequence. Metadata headers in the answer's blocks did not help (E39).
+- **What did not raise correctness further (dev, E43-E46):** of the 80 wrong dev answers, 39 had the answer's words in the context; the model hedged ("unconfirmed", "no single standard") or took a same-topic document's answer. HyDE for the vector search added no gold documents (E44). Claude Sonnet 5.6 as the answer model: correctness +1.8 points (−1.4 to +5.0) at 19 times the cost, and it still hedges (E45). A prompt rule to commit to the answer a block states: +3.2 points on normal questions, but confident wrong answers on the hidden-evidence set rose from 40-51 to 64 (E46). See Known limits.
 - Run it: `python -m enterprise_qa.full_corpus embed`, `index-keyword`, `index-vectors`, then `retrieve run --split test --corpus full` and `full_corpus report --split test`.
 
 ### Phase 4: the app and latency under load
@@ -165,7 +170,7 @@ The async server scaled linearly to 16.3 questions/s at 160 users (E34). The fir
 
 ## What we learned so far
 
-- **Search is the bottleneck.** With every needed document in the top 5, 97% of answers are right. With none, 2%. A bigger answering model would not help much.
+- **Search is the bottleneck, until the corpus is full of lookalikes.** On the subset, with every needed document in the top 5, 97% of answers are right; with none, 2%. On all 512K documents half the remaining errors had the answer in the context, and a larger answering model fixed only a few of them (E43, E45).
 - **An answer can be cited, faithful and wrong.** If search returns the wrong document, the answer can quote it perfectly. Citation metrics only mean something next to correctness.
 - **Keyword and meaning search miss different questions.** Fusing them adds 5-6 points of recall@10 on dev and test, mostly on questions that reword the document (0.54 to 0.74 on test). Fusing with a weak embedding model made things worse.
 - **Approximate search can drop the best chunk, not only near-ties.** At ef_search 200, HNSW missed 4 gold chunks that exact search ranked first; ef_search 400 brought top-10 overlap with exact search to 99.5% for under 1 ms more.
@@ -174,6 +179,13 @@ The async server scaled linearly to 16.3 questions/s at 160 users (E34). The fir
 - **98% agreement with a human hid a weak judge.** Nearly all labelled citations were right, so agreement could not show that the judge missed 37% of the wrong ones. Errors we planted on purpose did. After a prompt fix it caught 47 of 50 fresh ones.
 
 More in `LEARNINGS.md`.
+
+## Known limits
+
+- **Caution against correctness.** The corpus holds drafts, proposals, superseded decisions and other customers' versions of the same topic, and they reach the context next to the right document. The answer step is cautious on purpose: it names competing candidates instead of picking one, which halved confident wrong answers when the evidence is missing (E28, D29). The same caution makes it hedge when the evidence is there. Committing to one answer gains about 3 points of correctness and raises confident wrong answers by a quarter or more (E46); a larger model does not remove the hedging (E45). Nothing reliable in the documents marks which version is authoritative, and "use the newest" did not help (E28). The system keeps the cautious side (D36).
+- **Questions that need many documents.** Project and completeness questions need 3-9 documents; the 5,000-token context holds all of them for about half (E43). Tripling the context would raise that only to 0.55. These need retrieval that plans per part, which was not built.
+- **The judge may be strict on hedged answers.** The benchmark's correctness rule fails an answer that adds a claim conflicting with the gold answer. The judge's 3 disagreements with the hand labels (27 of 30, E2) were all rejections of answers the owner accepted, one over conflicting event names. Those labels predate the final system, so how strict it is on hedged answers is not measured.
+- **Latency of the full-corpus stack.** Retrieval P99 is 9.9 s with the steps in sequence (E42); the load tests (E31-E35) describe the stack before D34.
 
 ## Run it
 

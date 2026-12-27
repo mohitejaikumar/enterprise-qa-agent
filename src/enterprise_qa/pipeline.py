@@ -3,7 +3,9 @@
     uv run python -m enterprise_qa.pipeline "How did we fix the login outage?" [--tag manual]
         [--user ben-carter]
 
-1. Retrieve (D20-D25): embed, BM25 and k-NN top 300, RRF, rerank-3-lite on the top 100.
+1. Retrieve (D20-D25, D34): Claude Haiku writes 2-3 extra queries; the question and each query
+   go through BM25 and k-NN top 300, RRF fuses them, rerank-3-lite reads the fused top 300
+   (`[retrieval]` in config.toml).
 2. Context: the best chunks up to 5,000 tokens (Phase 3), numbered as blocks.
 3. S2, the sufficiency check (D29): on "candidates" the answer lists the candidates; on every
    other verdict, and when the check fails, the plain prompt answers (E30's pipeline).

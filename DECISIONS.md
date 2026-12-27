@@ -411,6 +411,23 @@ Gates A-G are open until eval numbers exist.
 - **Learned on the way:** told only to "write a plausible detail", Haiku refused on 154 of 300 questions; saying that the passage is a search key nobody reads brought refusals to 0.
 - **Consequences:** the next correctness lever is on the generation side (E43: 39 of 80 wrong answers had the answer in the context); the owner chose to test a larger answer model (E45).
 
+## D36. Correctness on the full corpus: keep the cautious answer step, as a known limit (2026-12-27)
+- **Question:** after D34, 39 of 80 wrong dev answers had the answer in the context (E43), mostly hedging or a same-topic document's answer. Is there a change worth adopting, or is this a limit?
+- **Evidence (dev):**
+
+| Tried | Correctness | Hidden evidence: wrong full answers | Cost |
+| --- | --- | --- | --- |
+| Plain prompt, Haiku (E41) | 0.716 | 40 / 51 (two runs) | $1.2 per 1,000 questions |
+| HyDE for k-NN (E44, D35) | no gold documents gained, not run | – | +2.6 s call |
+| Sonnet 5.6 answers (E45) | +0.018 (−0.014 to +0.050) | not run | 19x |
+| Commit rule (E46) | +0.032 (+0.000 to +0.067) | 64 | same |
+
+  On the subset's dev run with S2 (E28), S2 called only 2 of the 13 hedged wrong answers "sufficient"; it saw the same conflict ("candidates" 5, "versions" 5), so gating the commit rule on S2 would reach few of them.
+- **Choice:** keep the served system (D34 retrieval, S2 with the candidates route, plain answers, quotes), by the owner. Correctness work on the full corpus stops here; the trade-off is written down in the README's Known limits.
+- **Why:** the hedging that costs correctness is the behaviour that keeps answers partial when the evidence is missing. Every change tried moved along that trade-off; none moved it.
+- **Open:** whether the judge is too strict on hedged answers (README, Known limits). The 30 hand labels predate the final system.
+- **Consequences:** README Known limits; the test numbers stay those of E42.
+
 ## Open
 - Permissions: built and measured (E36); the design is D33, proposed and pending the owner.
 
