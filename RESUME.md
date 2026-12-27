@@ -2,12 +2,13 @@
 
 **Enterprise Search with Citations** · Python, FastAPI, OpenSearch, Claude Haiku 5.5, Voyage AI
 
-Data: [EnterpriseRAG-Bench](https://arxiv.org/abs/2605.05253) (Onyx, 2026, MIT). It is a public benchmark of one synthetic company's internal knowledge: 512K documents from nine tools (Slack, Gmail, Jira, Linear, Confluence, GitHub and others), plus 500 questions with gold answers and gold documents. Retrieval and answer results are on the **full corpus**, on held-out test questions.
+Data: [EnterpriseRAG-Bench](https://arxiv.org/abs/2605.05253) (Onyx, 2026, MIT). It is a public benchmark of one synthetic company's internal knowledge: 512K documents from nine tools (Slack, Gmail, Jira, Linear, Confluence, GitHub and others), plus 500 questions with gold answers and gold documents. Retrieval and answer results are on the **full corpus**, on held-out test questions; the permissions bullet is on the 50K-document subset the app serves, on dev questions.
 
 - Built a cited question-answering system over 512K documents from nine workplace tools (EnterpriseRAG-Bench: Slack, Gmail, Jira, Confluence and others), raising held-out recall@10 from 0.71 to 0.87 and MRR from 0.61 to 0.86 (n=188) with LLM query rewriting, hybrid BM25/vector search over 2.1M chunks and reranking.
 - Raised held-out answer correctness from 0.58 to 0.71 (n=200; paired 95% CI +5.5 to +19 points; same prompt and model) by answering from reranked chunks instead of BM25 documents; 81% of claims carry a citation, and every quote is checked word for word before it is highlighted (0.93 citation precision).
 - Validated the LLM judge at 1/26 the cost of a larger one: it matched my hand labels on 27 of 30 answers for correctness (κ 0.80), with no false passes, and caught 94% of 50 unseen planted citation errors (63% on an earlier set before a prompt fix).
 - Cut P99 time to first token by 29% (14.0 s to 9.9 s at 12 concurrent users), by running the sufficiency check and both answer drafts in parallel, at $0.0042 per question.
+- Added per-user permissions to retrieval: an ACL per document, derived from channel, mailbox, project and drive membership (22K users, 49 groups), filters both searches before ranking, so neither the reranker nor the LLM ever reads a forbidden chunk. 0 leaks in 846 user-question pairs and 294 adversarial queries on a 50K-document index; filtering after the search instead left narrow-access users with no results in 60% of cases.
 
 ## Number sources
 
@@ -25,5 +26,9 @@ Data: [EnterpriseRAG-Bench](https://arxiv.org/abs/2605.05253) (Onyx, 2026, MIT).
 | 3 | 1/26 cost: gpt-6-luna $0.34 vs gpt-5.4 $8.97 per 300 answers | `DECISIONS.md` D17 | – |
 | 4 | TTFT P99 14.0 s → 9.9 s at 12 users | `EVALS.md` E31 → E32; `DECISIONS.md` D30 | load test, real APIs, 50K-subset index, stack before D34 (no rewriting, rerank top 100); not re-measured with D34 |
 | 4 | $0.0042 per question | `EVALS.md` E32 | load test, real APIs |
+| 5 | ACL per document from source metadata: 50,000 documents, 17,990 open to everyone, 22,129 users, 49 groups; synthetic, because the benchmark ships no permissions | `EVALS.md` E36; `docs/permissions.md`; `DECISIONS.md` D33 | 50K subset |
+| 5 | 0 leaks: 846 (question, user) pairs (asker, colleague, one-group guest per question) and 294 attacks; every returned chunk checked against the ACL file directly. An outsider asking with a private chunk's own text and vector: found 0 of 200 times filtered, first 200 of 200 unfiltered | `EVALS.md` E36, E48 | dev, 282 questions, 50K subset |
+| 5 | Post-filtering (unfiltered top 300, forbidden chunks dropped): a one-group guest got 0 chunks in 60.3% of pairs; pre-filtering returned every chunk the guest could match | `EVALS.md` E36 | dev, 50K subset |
+| 5 | Not in the bullet: filtered vector recall@300 against exact search 0.972 / 0.948 / 1.000 (asker / colleague / guest) at ef_search 1600 with exact search below 20,000 permitted chunks, from 0.864 / 0.837 / 0.993 at ef 400; filtered k-NN +70 ms at P50 (id-list filter), the BM25 field filter free | `EVALS.md` E48 | dev, 50K subset |
 
 The benchmark data is synthetic: language models wrote the documents.
