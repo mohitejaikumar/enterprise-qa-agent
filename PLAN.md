@@ -66,6 +66,6 @@
 - [x] Capacity estimate for 10,000 users × 10 questions a day (`docs/capacity-and-scale.md`)
 - [x] **Gate G, host:** not deployed, by the owner's choice (D32, 2026-12-26)
 - [x] Web UI: a chat layout with a conversation sidebar (kept in the browser), streamed answers, citation chips and a source panel (`web/index.html`)
-- [x] Permissions: built as a demo and measured for $0 (E36, `docs/permissions.md`): ACL per document, both searches filtered before ranking, 0 leaks. **D33 chosen and switched on (owner, 2026-12-27):** filtered k-NN at ef 1600, exact below 20,000 permitted chunks; recall@300 0.95-1.00, 0 leaks (E48). Subset only; the full corpus has no ACL
+- [x] Permissions: built as a demo and measured for $0 (E36, `docs/permissions.md`): ACL per document, both searches filtered before ranking, 0 leaks. **D33 chosen and switched on (owner, 2026-12-27):** filtered k-NN at ef 1600, exact below 20,000 permitted chunks; recall@300 0.95-1.00, 0 leaks (E48). Full corpus too (E49, 2026-12-28): ACL in the vector index, 0 leaks in 846 pairs and 390 attacks, recall@300 0.98-1.00; filtered k-NN 330 ms P50, 3.4 s P99
 
 Every phase ends with a test-set run, five interview questions, and an updated `RESUME.md`.

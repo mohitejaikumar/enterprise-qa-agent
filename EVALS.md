@@ -1677,3 +1677,29 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
   3. `qst_0264`, colleague `tommy---network-ops`: E36's worst at ef 400 (0.28); 0.73 now, recall@10 0.5 → 1.0.
   4. `qst_0427`, colleague `atlasops` (31% of chunks): 1.0 at ef 400, 0.32 now. The 400-wide walk fell short and was searched exactly; the 1600-wide walk does not fall short. One of 28 colleague pairs that lost recall, against 251 that gained.
   5. `qst_0003`, guest of `group:slack/postmortems`: post-filtering still returns nothing; pre-filtering returns 300 chunks, all exact.
+
+### E49. Permissions on the full corpus: 2.1M chunks, ACL in the vector index (2026-12-28, `e9501be`, `acl_eval --corpus full`, dev only)
+
+- **Question:** does E48's design hold at 10x the size: 0 leaks, filtered k-NN close to exact search, and what does filtering cost in time?
+- **Config:** ACL for all 511,958 documents (`acl-full.json`, version `d4a9dc1e4750`: 184,056 public, 97,403 users, 50 groups; 2 documents have an ACL but no chunks, 1 has an empty ACL). BM25 side index `chunks-blocks-400-extras-full-meta-acl` (1 segment) with `terms acl`. The full vector index was deleted and rebuilt with an `acl` keyword per chunk (no room for a copy); the same vectors, ef_search 1600 when filtered, `exact_below = 20000`. Its forcemerge ran out of disk, so it has **35 segments** (845K down to 500 chunks), not one. E48's 846-pair design: for each of the 282 dev questions with gold, the asker, a colleague and a guest; 390 attacks. Exact ground truth: blockwise dot products over the memory-mapped fp16 vectors, restricted to the permitted chunks.
+- **Cost:** $0. No paid API. Wall time 1 h 48 min (measure 68 min, attacks 22, latency 12, unchanged 5).
+- **Leaks:** 0 in 846 pairs and 0 in 390 attacks. Outsiders found the target document in 0 of 300 runs (200 verbatim queries, 100 one-user documents), though unfiltered search ranks it first in 296; insiders and owners found it in 70 of 70. No principals: 0 results in 20 of 20. An unknown user is refused.
+- **Results** (filtered k-NN recall against exact search over the permitted chunks; post = filtering after an unfiltered search, the rejected design):
+
+  | user (282 each) | permitted chunks (median) | pre@10 | pre@300 | pairs < 0.8 | post@300 | post: fused = 0 | E48 pre@300 (subset) |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | asker | 650,752 (30.5%) | 0.998 | **0.989** | 2 | 0.519 | 0.0% | 0.972 |
+  | colleague | 571,894 (26.8%) | 0.994 | **0.978** | 5 | 0.339 | 0.7% | 0.948 |
+  | guest | 2,102 (0.1%) | 0.999 | **0.999** | 0 | 0.006 | **67.0%** | 1.000 |
+
+  Gold-document recall@100, pre-filter: asker 0.898, colleague 0.896 (137 pairs that may read it); post-filter 0.894 and 0.887. Guests have gold in 4 pairs only.
+- **Latency** (each query alone, P50 / P95 / P99 ms): k-NN unfiltered 59 / 146 / 303, **filtered 330 / 877 / 3,447**; BM25 unfiltered 90 / 199 / 246, with `terms acl` 129 / 190 / 277; building a scope 9 / 27 / 32. On the subset (E48) filtered k-NN was 79 ms at P50. The P99 is not explained yet: guest scopes up to 100,140 chunks are a small fraction of the large segments, a hard case for a filtered graph walk, but per-pair times were not kept.
+- **Default path:** with no user, BM25 is unchanged (282 of 282 identical scores). Fused rankings changed in 277 of 282, because the vector graph was rebuilt, not because of the ACL: an HNSW build is random. The rebuilt index is closer to exact search (recall@300 0.980 vs 0.892 before, recall@10 0.991 vs 0.966). E37-E42's end-to-end numbers were on the old graph and were not re-measured.
+- **Why better than the subset:** likely the 35 segments. `exact_below` is applied per segment; if a scope were spread evenly, about 11-13% of an asker's or colleague's chunks would sit in segments searched exactly, and 96% of a guest's. Smaller graphs also walk closer to exact. This is an estimate, not measured.
+- **Takeaway:** the design scales: 0 leaks, filtered k-NN at 0.98-0.999 of exact search, and post-filtering would have left 2 of 3 guests with nothing. The price is k-NN latency: +270 ms at P50 and a 3.4 s P99, against 59 ms unfiltered.
+- **Failure and edge examples:**
+  1. `qst_0299`, colleague `raul-fernandez` (29% of chunks): the worst pair, recall@300 0.70, @10 0.9. Post-filtering kept 0 k-NN results and 14 fused.
+  2. `qst_0264`, colleague `customer-eng-delta` (31%): 0.77 @300, 0.8 @10; also E48's weak pair (0.73 on the subset).
+  3. `qst_0022`, asker `ethan-blake` (43%): 0.78 @300 but 1.0 @10, so the head of the list is intact.
+  4. `qst_0003`, guest of `group:google_drive/finance-and-legal` (0.1%, about 2,100 chunks): post-filtering returns nothing from either search; pre-filtering returns 300.
+  5. `qst_0216`, asker `tavi-p`: the gold document is at rank 11-100 with pre-filtering and lost with post-filtering (fused 191 left).

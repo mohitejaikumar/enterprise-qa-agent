@@ -1,6 +1,6 @@
 # Permissions: who may read what, applied at retrieval time
 
-**Status:** chosen and switched on (owner, 2026-12-27, D33): `enabled = true` under `[acl]` in `config.toml`. Filtered k-NN runs at ef_search 1600 and exactly below 20,000 permitted chunks (E48). It covers the 50K subset, the corpus the app serves; the full corpus has no ACL (section 6).
+**Status:** chosen and switched on (owner, 2026-12-27, D33): `enabled = true` under `[acl]` in `config.toml`. Filtered k-NN runs at ef_search 1600 and exactly below 20,000 permitted chunks (E48). It covers both corpora: the 50K subset the app serves (E48) and the full 512K-document corpus, 2.1M chunks (E49, section 4c).
 
 **In short:**
 - In a real company, search must never show someone a Slack thread, email or page they cannot open. In a RAG system that covers more than the result list: the reranker, the answering model, the quotes and the "open document" link all count.
@@ -133,6 +133,21 @@ Filtered k-NN recall@300 against exact search, the same 846 pairs; 0 leaks in ev
 - **Not every broad pair gained.** 28 of 282 colleague pairs lost recall: a 400-wide walk that fell short had been searched exactly, and the 1600-wide one does not fall short (`qst_0427`, 1.0 → 0.32). 251 gained.
 - **Time:** filtered k-NN 79 ms at P50 with the id list, unfiltered 10 ms, the same gap as in E36. ef 1600 added nothing visible.
 
+## 4c. The full corpus (E49, dev only, $0)
+
+The same design over 2,131,547 chunks. The ACL covers 511,958 documents: 184,056 public, 97,403 users, 50 groups. BM25 filters a side index by `terms acl`, as on the subset. k-NN filters by `terms acl` on the vector index itself: an id list of 650K chunks would be too large, so every chunk carries its document's ACL. The vector index was deleted and rebuilt, since a copy did not fit on disk. Its forcemerge ran out of disk, so it has 35 segments.
+
+| user (282 each) | permitted chunks (median) | k-NN recall@300 vs exact | pairs under 0.8 | post-filtering: nothing found |
+| --- | ---: | ---: | ---: | ---: |
+| asker | 650,752 | 0.989 | 2 | 0% |
+| colleague | 571,894 | 0.978 | 5 | 0.7% |
+| guest | 2,102 | 0.999 | 0 | 67% |
+
+- **0 leaks** in 846 pairs and 390 attacks. An outsider never found the target document (0 of 300), which unfiltered search ranks first 296 times.
+- **Latency:** filtered k-NN 330 ms at P50 and 3.4 s at P99, against 59 ms unfiltered. The BM25 filter costs about 40 ms. The P99 cause was not measured.
+- **Better recall than the subset,** likely because `exact_below` is applied per segment and the index has 35 of them: small segments are searched exactly. This is an estimate.
+- **The rebuild changed k-NN with no user too.** An HNSW build is random. The new graph is closer to exact search (recall@300 0.980 against 0.892 before). BM25 is unchanged.
+
 ## 5. Edge cases seen
 
 - `qst_0003`, guest of `group:slack/postmortems` (0.15% of chunks): post-filter returned 0 BM25, 0 k-NN and 0 fused chunks; pre-filter returned 300 permitted ones.
@@ -152,7 +167,7 @@ Filtered k-NN recall@300 against exact search, the same 846 pairs; 0 leaks in ev
 - **Audit.** Nobody logs which user saw which documents. A real system must, for security reviews.
 - **Outsiders without an email address.** Customers on a call transcript who appear only by name are counted as users. Only email addresses are recognised as outside the company.
 - **Production k-NN filter cost.** The `terms acl` filter on the vector index was not measured on the 209K chunks (disk). The BM25 side index shows the field filter costs nothing measurable; the throwaway-index test runs it on k-NN.
-- **The full corpus.** As everywhere in this project, these are 50K-subset numbers.
+- **Filtered k-NN latency on the full corpus.** 3.4 s at P99 (E49), not yet explained. The app serves the subset.
 
 ## 7. Interview questions
 
