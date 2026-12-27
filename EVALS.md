@@ -1389,3 +1389,47 @@ The k-NN step grows most: 2.1M vectors in a 4.5 GB graph, with the laptop's Dock
 - `qst_0196` (semantic, "quick A100 microbenchmark notes comparing 4-bit weight compression to half precision on a 7B model"): 1 → outside the top 300. Other quantization notes from the same tool outrank it.
 - `qst_0188` (semantic, a recruiting email about an offer sent for signature): 1 → 22. A Slack People Ops thread on the same topic ranks first.
 - `qst_0068` (basic, the default wait time of the tool-call batching invoker): 1 → 17. A Drive draft on batching and the scheduler ranks first.
+
+### E38. Query rewriting (multi-query) on the full corpus (2026-12-27, `35e4f27` + `full_retrieval_eval`, dev only)
+
+- **Question:** E37 lost most gold documents before the reranker (not in the fused top 300: 63 of 454 on dev). Do extra search queries in a document's own words bring them back?
+- **Config:** Claude Haiku 5.5 (effort low, structured outputs) writes two or three queries per question: the same need in the words a document would use, and one per part of a multi-part question (mean 2.79). The question and every query go through BM25 and k-NN (top 300 each); all lists (mean 7.6) are fused by plain RRF; the fused top 100 is reranked against the original question. Everything else as E37. Dev, 300 questions (282 with gold documents). Nothing tuned; prompt written once.
+- **Cost:** Haiku $0.028. Rerank 14.7M tokens, all within Voyage's free 200M (the ledger books $0.15, because it treats only 190M as free). Query embeddings: about 1,100 short texts.
+- **Takeaway:** a small, real gain in what reaches the model (facts in 5,000 +0.029, +0.009 to +0.052; MRR +0.027), recall@10 +0.022 with an interval touching zero. It costs a Haiku call before any search: +1.3 s at P50 and +3.0 s at P99. The losses come from fusion: with three rewrites, the question's own two lists are a quarter of the vote, so a gold document the question alone ranks first can fall out of the reranker's 100.
+
+| Run, dev, full corpus | Recall@10 | MRR | Facts in 5,000 | Gold docs: top 10 / reranked below 10 / fused 101-300 / not in top 300 |
+| --- | ---: | ---: | ---: | --- |
+| Served stack (E37) | 0.812 | 0.804 | 0.783 | 320 / 43 / 28 / 63 |
+| Query rewriting | 0.834 | 0.831 | 0.812 | 327 / 41 / 39 / 47 |
+| Paired, rewriting − served | +0.022 (−0.003 to +0.048) | +0.027 (+0.002 to +0.052) | +0.029 (+0.009 to +0.052) | |
+
+- Recall@10 by type: semantic 0.613 → 0.667 (75), constrained 0.944 → 0.972, miscellaneous 0.917 → 1.000, conflicting_info 0.917 → 0.875, project_related unchanged at 0.667. Recall@10 better on 13 questions, worse on 7.
+- Latency (ms, P50 / P99): rewrite call 1,346 / 3,047; the 7.6 searches 499 / 4,742; rerank 695 / 2,363. The searches ran in a later session than E37's, with the k-NN graph already in memory, so they do not compare with E37's per-step times.
+
+**Examples:**
+- Helped, `qst_0125` (basic, an autoscaling formula): 179 → 1, from "autoscaler p95 request rate standard deviation weighted demand".
+- Helped, `qst_0180` (semantic, a gate that holds a release until replayed requests pass): 196 → 1, from "shadow traffic replay pre-promotion gate".
+- Helped, `qst_0145` (basic, a Japanese logistics customer's trial document): 94 → 1.
+- Hurt, `qst_0285` (semantic, a multi-region traffic controller): 1 → 219. The rewrites drift to "failover region cache" and "degrade shed mechanism", and their six lists outvote the question's two.
+- Hurt, `qst_0134` (basic, p99 spikes on the hosted chat route): 1 → 87; one rewrite adds "cold start connection pool queueing", words the question did not use.
+
+### E39. Document metadata in the answer's blocks (2026-12-27, `35e4f27` + `answering --metadata`, dev only)
+
+- **Question:** E37's answers mixed up documents on the same topic from other customers, projects or dates. Does showing each block's metadata header (D25: source, author with email domain, dates, and the source's own fields such as related account, project, key, channel) help the model pick the right one?
+- **Config:** the plain answer (E17 prompt, markers, Claude Haiku 5.5, effort low, 5,000 tokens of chunk text) on E37's dev retrieval, with and without the header on the line after each block's title. The header is shown on top of the 5,000 tokens (+2,300 tokens of prompt per question on average). No S2, candidates or quotes. Judged by gpt-6-luna, correctness and completeness (`--metrics official`), 300 dev questions.
+- **Cost:** answers $0.36 and $0.44 (Anthropic total $19.92 of $25); judging $0.42 for both (OpenAI $12.57 of $15).
+- **Takeaway:** no effect. Correctness −0.007 (−0.040 to +0.027), 12 answers turned right and 14 wrong, within E17's run-to-run spread of 3.7 points. Completeness +0.026 (−0.000 to +0.053). The header helps the model tell same-topic documents apart in some answers and gives it more to doubt in others.
+
+| Dev, full corpus (300) | Correctness | Completeness | Correct, gold documents all in context (218) |
+| --- | ---: | ---: | ---: |
+| Plain blocks (title only) | 0.670 | 0.644 | 0.817 |
+| Blocks with metadata header | 0.663 | 0.671 | 0.794 |
+
+- By type, plain → header: semantic 0.413 → 0.453 (75), intra_document_reasoning 0.583 → 0.667 (24), basic 0.886 → 0.857 (105), constrained 0.833 → 0.722 (18), project_related 0.292 → 0.250 (24).
+
+**Examples:**
+- Helped, `qst_0038` (basic): plain names the run as a ChatPlay demo, not the NimbusApps one asked about; with the header the answer is right.
+- Helped, `qst_0256` (semantic): plain describes proposed routing changes; with the header it gives the applied fix.
+- Hurt, `qst_0044` (basic): gives the approved P1 and P2 commitments but now doubts that Azure approved them.
+- Hurt, `qst_0040` (basic): states the right cache and retention, then contradicts itself about hot snapshots.
+- Hurt, `qst_0020` (basic): says the comparison cannot be decided, where the plain answer gave it.

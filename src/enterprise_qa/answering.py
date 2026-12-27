@@ -533,6 +533,28 @@ def chunk_contexts(
     return contexts
 
 
+def document_headers(strategy: str) -> dict[str, str]:
+    """Each document's metadata header (D25), for the subset's or the full corpus's chunks."""
+    if strategy.endswith("-full"):
+        from enterprise_qa.full_corpus import full_headers
+
+        return full_headers()
+    from enterprise_qa.meta_eval import headers
+
+    return headers()
+
+
+def with_metadata(
+    contexts: Mapping[str, Sequence[ContextChunk]], heads: Mapping[str, str]
+) -> dict[str, list[ContextChunk]]:
+    """The same chunks with their document's header after the title. The header is shown on
+    top of the token budget, which counts chunk text only."""
+    return {
+        id_: [c.model_copy(update={"title": f"{c.title}\n{heads[c.doc_id]}"}) for c in ctx]
+        for id_, ctx in contexts.items()
+    }
+
+
 def hide_evidence(
     rankings: Mapping[str, Sequence[str]],
     chunks: Mapping[str, Chunk],
@@ -752,6 +774,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--repeat", type=int, default=1, metavar="N",
         help="the Nth answer to the same prompts, in its own file (regression suite)",
     )  # fmt: skip
+    parser.add_argument(
+        "--metadata", action="store_true",
+        help="each block's metadata header (source, author, dates, project...) after its title",
+    )  # fmt: skip
     hide = parser.add_mutually_exclusive_group()
     hide.add_argument(
         "--hide-evidence", action="store_true", help="hidden-evidence questions, gold hidden (D12)"
@@ -763,6 +789,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if (args.hide_evidence or args.hide_all_evidence) and (args.split != "dev" or not args.chunks):
         raise SystemExit("--hide-evidence needs --chunks and the dev split")
+    if args.metadata and not args.chunks:
+        raise SystemExit("--metadata needs --chunks")
 
     config = load_config()
     settings, price = config.answering, config.prices[config.answering.model]
@@ -790,6 +818,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             wanted = hide_evidence(wanted, chunks, hidden)
         budget = args.budget or settings.context_tokens
         contexts = chunk_contexts(wanted, chunks, budget)
+        if args.metadata:
+            contexts = with_metadata(contexts, document_headers(args.chunks))
+            name += "-meta"
         path = chunk_output_path(
             config.paths.cache / "answers",
             name,

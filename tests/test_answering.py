@@ -400,3 +400,18 @@ def test_strict_match_request_sends_near_matches_to_the_marker():
     strict = answering.STYLES["markers-strict"].build("q", [chunk], settings)
     assert strict["system"] == answering.SYSTEM_PROMPT + answering.STRICT_MATCH_RULES
     assert "closest match" not in strict["system"] and NO_ANSWER in answering.STRICT_MATCH_RULES
+
+
+def test_with_metadata_puts_the_header_after_the_title() -> None:
+    from enterprise_qa.answering import ContextChunk, build_request, with_metadata
+
+    chunk = ContextChunk(chunk_id="d#0", doc_id="d", title="Renewal", text="Burst 2x.")
+    shown = with_metadata({"q": [chunk]}, {"d": "Source: Gmail | Date: 2026-09-04"})["q"]
+    assert shown[0].text == chunk.text and shown[0].chunk_id == chunk.chunk_id
+    from enterprise_qa.config import load_config
+
+    request = build_request("q?", shown, load_config().answering)
+    assert (
+        "Title: Renewal\nSource: Gmail | Date: 2026-09-04\n\nBurst 2x."
+        in request["messages"][0]["content"]
+    )
