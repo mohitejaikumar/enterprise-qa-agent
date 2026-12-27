@@ -80,6 +80,8 @@ class AclRules(BaseModel):
     """Which containers are open to everyone; see acl.py for the rules that use them."""
 
     enabled: bool = False  # when off, the app refuses a request that names a user
+    filtered_ef_search: int = 1600  # ef_search for k-NN with a user's filter (D33, E36)
+    exact_below: int = 20_000  # exact filtered k-NN below this many permitted chunks (E48)
     private_slack_channels: list[str] = []
     private_repos: list[str] = []
     public_drives: list[str] = []

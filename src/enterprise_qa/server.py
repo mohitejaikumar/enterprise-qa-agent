@@ -12,7 +12,7 @@ Startup loads the chunks and connects to OpenSearch, Anthropic and Voyage (Pipel
 it takes about a minute. The pipeline is async (D31), so a stream holds no pool thread while
 it waits.
 
-`user` (optional) searches and opens only what that user may read (acl.py, D33 proposed). It
+`user` (optional) searches and opens only what that user may read (acl.py, D33). It
 stands in for the identity a real deployment takes from the login session, never from the
 request body. With no user, everything is searched, as before.
 """
@@ -38,7 +38,7 @@ EXAMPLE_TYPES = ("basic", "semantic", "project_related", "constrained", "conflic
 
 
 def acl_enabled() -> bool:
-    """Permissions are switched off in config.toml for now (owner, 2026-12-26)."""
+    """Whether `[acl] enabled` is on in config.toml (on since 2026-12-27, D33)."""
     return load_config().acl.enabled
 
 

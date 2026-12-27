@@ -1,4 +1,4 @@
-"""Per-user permissions applied at retrieval time (D33, proposed; measured in E36).
+"""Per-user permissions applied at retrieval time (D33; measured in E36 and E48).
 
     uv run python -m enterprise_qa.acl build    # an ACL per document -> data/cache/acl/acl.json
     uv run python -m enterprise_qa.acl index    # the BM25 side index with an `acl` keyword field
@@ -31,7 +31,12 @@ Filtering happens inside both searches, before ranking (Retriever, `user=`):
   searches exactly when few chunks pass. In production the filter is the same `terms acl`; a
   copy of the 1.26 GB vector index does not fit on Docker's 16 GB disk here, so the filter names
   the permitted chunk ids instead (or the forbidden ones, whichever list is shorter). It selects
-  the same chunks; only the time to build it differs (E36).
+  the same chunks; only the time to build it differs (E36). Filtered k-NN walks the graph at
+  `[acl] filtered_ef_search` (1600, not 400): with 70% of chunks forbidden, a 400-wide beam
+  held about 110 permitted ones. Below `[acl] exact_below` permitted chunks (20,000) the search
+  is exact, through the vector index's `knn.advanced.filtered_exact_search_threshold`, which
+  `index` sets. Without it, a 1600-wide walk returns 300 approximate hits for a narrow scope,
+  where a 400-wide one fell short of 300 and OpenSearch searched exactly instead (E48).
 - After fusion every chunk is checked again in Python; any forbidden chunk raises
   PermissionLeak, so a stale index fails closed instead of showing the text.
 
@@ -295,8 +300,32 @@ def index_version(client, index: str) -> str | None:
     return mapping.get("_meta", {}).get("acl_version")
 
 
+EXACT_SETTING = "index.knn.advanced.filtered_exact_search_threshold"
+
+
+def exact_threshold(client, vector: str) -> int:
+    """The vector index's threshold for exact filtered search (-1: none, OpenSearch's default)."""
+    flat = client.indices.get_settings(
+        index=vector, params={"include_defaults": "true", "flat_settings": "true"}
+    )
+    part = next(iter(flat.values()))
+    return int({**part.get("defaults", {}), **part["settings"]}.get(EXACT_SETTING, -1))
+
+
+def set_exact_threshold(client, vector: str) -> None:
+    """Exact k-NN for scopes under `[acl] exact_below` chunks; only filtered queries use it."""
+    value = load_config().acl.exact_below
+    client.indices.put_settings(index=vector, body={EXACT_SETTING: value})
+    print(f"{vector}: {EXACT_SETTING} = {value:,}")
+
+
 def connect_permissions(client, keyword: str, vector: str, chunk_docs: Mapping[str, str]):
     """Permissions for the Retriever, after checking that the indices match the ACL file."""
+    want = load_config().acl.exact_below
+    if (have := exact_threshold(client, vector)) != want:
+        raise StaleIndex(
+            f"{vector}: exact filtered search below {have}, config {want}: run `acl index`"
+        )
     acl = load()
     side = side_index(keyword)
     if not client.indices.exists(index=side):
@@ -368,15 +397,18 @@ def build() -> AclFile:
 
 
 def index() -> None:
-    """The BM25 side index: the evaluated index's text plus `acl`, rebuilt if the ACL changed."""
+    """The BM25 side index (text plus `acl`, rebuilt if the ACL changed); the vector index's
+    exact-search threshold for filtered queries."""
     from opensearchpy.helpers import streaming_bulk
 
     from enterprise_qa.bm25 import INDEX_BODY, connect
     from enterprise_qa.chunking import load_chunks
     from enterprise_qa.meta_eval import BASE, headers, with_header
+    from enterprise_qa.stack_eval import PRECISION
 
     acl, chunks, heads = load(), load_chunks(BASE), headers()
     client, name = connect(), side_index(f"chunks-{BASE}-meta")
+    set_exact_threshold(client, f"vectors-{BASE}-{PRECISION}")
     if client.indices.exists(index=name):
         if index_version(client, name) == acl.version and client.count(index=name)["count"] == len(
             chunks

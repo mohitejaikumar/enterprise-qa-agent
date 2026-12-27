@@ -195,6 +195,15 @@ def test_with_a_user_both_searches_are_filtered_inside_the_query(perms):
     assert bm25["size"] == knn["size"] == DEPTH  # the same depth, so no fewer than k
 
 
+def test_a_filtered_knn_search_walks_a_wider_beam(perms):
+    retriever = Bare(perms)
+    scope = retriever.scope("ben-carter")
+    _, _, knn = retriever.bodies("quota", np.zeros(2, dtype=np.float32), scope)
+    params = knn["query"]["knn"]["embedding"]["method_parameters"]
+    assert params == {"ef_search": load_config().acl.filtered_ef_search}
+    assert params["ef_search"] > EF_SEARCH  # E36: a filter thins the beam at 400
+
+
 # ---------------------------------------------------------------- OpenSearch, throwaway indices
 
 
@@ -379,3 +388,26 @@ def test_permissions_switched_off_refuse_a_named_user(monkeypatch):
     with pytest.raises(HTTPException) as off:
         server.get_doc("sec", user="ben-carter")
     assert off.value.status_code == 400
+
+
+class FakeIndices:
+    def __init__(self, settings: dict) -> None:
+        self.settings = settings
+
+    def get_settings(self, index, params):
+        return {index: {"settings": self.settings, "defaults": {acl.EXACT_SETTING: "-1"}}}
+
+
+class FakeClient:
+    def __init__(self, settings: dict) -> None:
+        self.indices = FakeIndices(settings)
+
+
+def test_the_exact_search_threshold_is_read_from_the_index_or_its_default():
+    assert acl.exact_threshold(FakeClient({}), "v") == -1
+    assert acl.exact_threshold(FakeClient({acl.EXACT_SETTING: "20000"}), "v") == 20_000
+
+
+def test_permissions_refuse_a_vector_index_without_the_configured_threshold():
+    with pytest.raises(acl.StaleIndex, match="run `acl index`"):
+        acl.connect_permissions(FakeClient({}), "chunks-x-meta", "vectors-x", {})

@@ -19,9 +19,10 @@ With `[retrieval] rewrite` on (D34), Claude Haiku first writes two or three extr
 lists. `rerank_depth` sets how many fused chunks the reranker reads (300 since D34, 100 before).
 A run with either setting changed writes to its own file (`run_file`), so E37's runs stay.
 
-`search(question, user=...)` searches only what that user may read (acl.py, D33 proposed): both
-searches are filtered before ranking, so the reranker and the answering model never see a
-forbidden chunk. With no user, the indices and request bodies are exactly the evaluated ones.
+`search(question, user=...)` searches only what that user may read (acl.py, D33): both
+searches are filtered before ranking, k-NN at `[acl] filtered_ef_search` (1600), so the
+reranker and the answering model never see a forbidden chunk. With no user, the indices and
+request bodies are exactly the evaluated ones.
 """
 
 import argparse
@@ -125,6 +126,7 @@ class Retriever:
             return self.keyword, body, dense
         body = {**body, "query": with_filter(body["query"], scope.keyword_filter)}
         knn["filter"] = scope.vector_filter
+        knn["method_parameters"] = {"ef_search": load_config().acl.filtered_ef_search}
         dense = {"size": DEPTH, "_source": False, "query": {"knn": {"embedding": knn}}}
         return side_index(self.keyword), body, dense
 

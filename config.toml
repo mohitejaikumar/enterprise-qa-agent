@@ -35,8 +35,10 @@ model = "voyage-4-lite"   # D21
 [postgres]   # pgvector, compared with OpenSearch at Gate D
 url = "postgresql://postgres@127.0.0.1:5433/erb"
 
-[acl]   # synthetic permissions (D33, proposed): the benchmark ships none, so these rules make them
-enabled = false   # off for now (owner, 2026-12-26): a request that names a user is refused
+[acl]   # synthetic permissions (D33): the benchmark ships none, so these rules make them
+enabled = true    # on (owner, 2026-12-27): a request may name a user; with none, nothing changes
+filtered_ef_search = 1600   # k-NN with a user: a filter thins HNSW's beam (E36: recall@300 0.84-0.86 at 400)
+exact_below = 20000         # fewer permitted chunks than this: exact k-NN (E48; set on the vector index by `acl index`)
 # Slack channels that hold customer, people or security data; every other channel is public.
 private_slack_channels = ["customer-success", "eng-oncall", "eng-security", "finance", "incidents",
                           "partnerships", "people-ops", "postmortems", "release-war-room", "sales",
